@@ -2397,7 +2397,8 @@ function tsInfo(r){
     + '<p><b>Music:</b> ' + esc(music) + (x.music_reason ? " - " + esc(x.music_reason) : "") + '</p>'
     + '<p><b>Voiceover:</b> ' + esc(x.voiceover || "None") + '</p>'
     + (r.shots ? '<p><b>Punch-ins measured:</b> ' + (r.shots.filter(s => s.kind === "punch_in").map(s => fmt(s.t) + " (" + s.scale.toFixed(2) + "\u00d7)").join(", ") || "none")
-        + ' <span class="tsdim">· ' + r.shots.length + ' cut' + (r.shots.length === 1 ? "" : "s") + ' in total</span></p>' : "")
+        + ' <span class="tsdim">· ' + r.shots.length + ' cut' + (r.shots.length === 1 ? "" : "s") + ' in total' + (r.shots.some(s => s.kind === "jump_cut") ? ", " + r.shots.filter(s => s.kind === "jump_cut").length + " of them jump cuts" : "") + '</span></p>' : "")
+    + (r.zooms ? '<p><b>Slow zooms measured:</b> ' + (r.zooms.map(z => fmt(z.t0) + "\u2013" + fmt(z.t1) + " " + (z.kind === "push_in" ? "push-in" : "pull-out") + " (" + z.scale.toFixed(2) + "\u00d7)").join(", ") || "none") + '</p>' : "")
     + (r.source ? (() => { const S = r.source, ok = S.map.filter(m => m.ok), sp = ok.filter(m => !m.inherited && !m.still && Math.abs(m.r - 1) >= 0.15);
         return '<p><b>Source match:</b> ' + ok.length + ' of ' + S.map.length + ' shots matched'
           + (sp.length ? '; speed changes: ' + sp.reduce((a, m) => { const l = a[a.length - 1]; if (l && Math.abs(l.r - m.r) < 0.01 && Math.abs(l.g1 - m.g0) < 0.05) l.g1 = m.g1; else a.push({ g0: m.g0, g1: m.g1, r: m.r }); return a; }, [])
@@ -2632,7 +2633,7 @@ function tsGray(img, x0, w0, h0, W, H){
 }
 const tsHist = new Uint32Array(256);
 /* error of "B is A magnified s times around (cx, cy)": mean of the best 75% of per-pixel differences */
-function tsZErr(A, B, W, H, s, cx, cy){
+function tsZErr(A, B, W, H, s, cx, cy, keepFrac = 0.75){
   tsHist.fill(0);
   for (let y = 0; y < H; y++){
     const sy = cy + (y + 0.5 - H / 2) / s - 0.5; if (sy < -0.5 || sy > H - 0.5) return Infinity;
@@ -2644,11 +2645,11 @@ function tsZErr(A, B, W, H, s, cx, cy){
       tsHist[Math.min(255, Math.round(Math.abs(v - B[y * W + x])))]++;
     }
   }
-  let keep = Math.floor(W * H * 0.75), sum = 0;
+  let keep = Math.floor(W * H * keepFrac), sum = 0;
   for (let b = 0; b < 256 && keep > 0; b++){ const n = Math.min(keep, tsHist[b]); sum += n * b; keep -= n; }
-  return sum / Math.floor(W * H * 0.75);
+  return sum / Math.floor(W * H * keepFrac);
 }
-function tsZoomSearch(A, B, W, H, sMin, sMax, sStep, around){
+function tsZoomSearch(A, B, W, H, sMin, sMax, sStep, around, keepFrac = 0.75){
   let best = { e: Infinity, s: 1, cx: W / 2, cy: H / 2 };
   for (let s = sMin; s <= sMax + 1e-9; s += sStep){
     const hw = W / (2 * s), hh = H / (2 * s);
@@ -2656,7 +2657,7 @@ function tsZoomSearch(A, B, W, H, sMin, sMax, sStep, around){
     const st = around ? 0.5 : 1;
     for (let cy = Math.max(hh + 0.5, ys[0]); cy <= Math.min(H - hh - 0.5, ys[1]); cy += st)
       for (let cx = Math.max(hw + 0.5, xs[0]); cx <= Math.min(W - hw - 0.5, xs[1]); cx += st){
-        const e = tsZErr(A, B, W, H, s, cx, cy); if (e < best.e) best = { e, s, cx, cy };
+        const e = tsZErr(A, B, W, H, s, cx, cy, keepFrac); if (e < best.e) best = { e, s, cx, cy };
       }
   }
   return best;
@@ -2674,10 +2675,41 @@ function tsZoomAt(img, thumb){
   const z = zin.e <= zout.e ? { dir: "in", ...zin } : { dir: "out", ...zout };
   return { same: +same.toFixed(1), zoomErr: +z.e.toFixed(1), scale: +z.s.toFixed(2), dir: z.dir };
 }
-function tsShotKind(m){
-  if (m.same < 4) return "none";                                       /* frames barely differ: motion, not a cut */
+function tsShotKind(m, c){
+  if (m.same < 4) return c && c.change >= 10 && c.change >= 3 * c.base ? "jump_cut" : "none";   /* same framing: a jump cut if the change was big and sudden, otherwise just motion */
   if (m.zoomErr < 0.55 * m.same && m.zoomErr < 9) return m.dir === "in" ? "punch_in" : "punch_out";
   return "cut";
+}
+/* slow zooms inside a shot (a push-in or pull-out across the shot, as opposed to an instant punch-in at a cut):
+   compare the shot's first, middle and last frames, using only the steadiest half of the picture so the person
+   moving doesn't count, and report it only when both halves of the shot zoom the same way */
+function tsPairZoom(ca, cb){
+  const W0 = ca.width, H0 = ca.height, k = Math.sqrt(1300 / (W0 * H0)), w1 = Math.max(16, Math.round(W0 * k)), h1 = Math.max(16, Math.round(H0 * k)), w2 = w1 * 2, h2 = h1 * 2;
+  const g = (c, w, h) => tsGray(c, 0, W0, H0, w, h), A1 = g(ca, w1, h1), B1 = g(cb, w1, h1), A2 = g(ca, w2, h2), B2 = g(cb, w2, h2), KEEP = 0.5;
+  const same = tsZErr(A2, B2, w2, h2, 1, w2 / 2, h2 / 2, KEEP);
+  const fit = (P1, Q1, P2, Q2) => { const c = tsZoomSearch(P1, Q1, w1, h1, 1.03, 1.6, 0.03, null, KEEP);
+    return tsZoomSearch(P2, Q2, w2, h2, Math.max(1.01, c.s - 0.04), c.s + 0.04, 0.01, { cx: c.cx * 2, cy: c.cy * 2 }, KEEP); };
+  const zin = fit(A1, B1, A2, B2), zout = fit(B1, A1, B2, A2), z = zin.e <= zout.e ? zin : zout;
+  return { same, e: z.e, s: zin.e <= zout.e ? z.s : 1 / z.s };
+}
+async function tsShotZooms(url, cuts, dur, sig, prog){
+  const bounds = [0, ...cuts.map(c => c.t), dur], shots = [];
+  for (let i = 0; i < bounds.length - 1; i++) if (bounds[i + 1] - bounds[i] >= 0.9) shots.push([bounds[i], bounds[i + 1]]);
+  const out = [], v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url;
+  try {
+    await tsWait(v, "loadedmetadata", 60000, sig);
+    const sc = 400 / Math.max(v.videoWidth, v.videoHeight), w = Math.round(v.videoWidth * sc), h = Math.round(v.videoHeight * sc);
+    const grab = async t => { v.currentTime = Math.min(v.duration - 0.05, Math.max(0, t)); await tsWait(v, "seeked", 30000, sig); const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(v, 0, 0, w, h); return c; };
+    for (let i = 0; i < shots.length; i++){
+      tsCheck(sig); prog("Measuring slow zooms… " + (i + 1) + " of " + shots.length);
+      const [a, b] = shots[i], fa = await grab(a + 0.12), fm = await grab((a + b) / 2), fb = await grab(b - 0.12);
+      const all = tsPairZoom(fa, fb), h1 = tsPairZoom(fa, fm), h2 = tsPairZoom(fm, fb);
+      const dir = x => x > 1.02 ? 1 : x < 0.98 ? -1 : 0, d = dir(all.s);
+      const steady = d !== 0 && dir(h1.s) !== -d && dir(h2.s) !== -d && (dir(h1.s) === d || dir(h2.s) === d);
+      if (steady && (all.s >= 1.06 || all.s <= 0.94) && all.e < 0.8 * all.same) out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +all.s.toFixed(2), kind: all.s > 1 ? "push_in" : "pull_out" });
+    }
+  } finally { v.removeAttribute("src"); v.load(); }
+  return out;
 }
 async function tsShots(blob, sig, prog){
   const r = await csWorker(blob, sig, m => { if (m.progress != null) prog("Measuring shot changes… " + Math.round(m.progress * 100) + "%"); }, { full: true, thumbW: 270, maxCands: 80 });
@@ -2687,7 +2719,7 @@ async function tsShots(blob, sig, prog){
     tsCheck(sig);
     const img = await csImg(c.jpg); if (!img) continue;
     const m = tsZoomAt(img, r.thumb); URL.revokeObjectURL(img.src);
-    const kind = tsShotKind(m); if (kind !== "none") shots.push({ t: c.t, kind, scale: m.scale, m });
+    const kind = tsShotKind(m, c); if (kind !== "none") shots.push({ t: c.t, kind, scale: m.scale, m });
   }
   return { shots, fps: r.info && r.info.fps };
 }
@@ -2855,7 +2887,9 @@ function tsMatchShot(G, frames, srcs){
   const normal = Math.abs(best.r - 1) < 0.08 || e1 <= best.e * 1.06;
   const sure = best.e < 0.5 * baseline && e1 > best.e * 1.2;               /* a speed change is reported only when it clearly fits better than 1x */
   return { ci: best.ci, e: best.e, r: still || normal || !sure ? 1 : best.r, rFit: best.r,
-           sMid: best.sMid, gq, still: still || (!normal && !sure), baseline, ok: best.e < Math.min(0.55, 0.62 * baseline) };
+           sMid: best.sMid, gq, still: still || (!normal && !sure), baseline,
+           /* accept only clear matches: an extreme implied speed or a "still" match has to be near-perfect, or it's rejected (an unrelated still moment can look similar) */
+           ok: best.e < Math.min(0.45, 0.55 * baseline) && (best.rFit === undefined || true) && (best.r >= 0.35 && best.r <= 6 || best.e < 0.2) && (!(still || (!normal && !sure)) || best.e < 0.28) };
 }
 /* frames from the source clips for the left-out parts, so Claude can see what was cut */
 async function tsGrabFrames(url, times, sig){
@@ -3107,20 +3141,23 @@ async function tsRun(){
           r: m.ok ? +m.r.toFixed(2) : null, still: !!m.still, punch: m.punch, inherited: !!m.inherited, via: m.via || "", why: m.why || "" })),
         skipped: src.skipped.map(s => ({ id: s.id, clip: src.names[s.ci], a: +s.a.toFixed(2), b: +s.b.toFixed(2) })),
         events: src.events.map(e => ({ t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), labels: e.labels })) };
-      return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [],
-               shotsOut: ((src && src.shots) || shots) && ((src && src.shots) || shots).map(s => ({ t: s.t, kind: s.kind, scale: s.scale })), warn };
+      /* slow push-ins and pull-outs inside each shot (measured on the final list of cuts) */
+      let zooms = null; const finalShots = (src && src.shots) || shots;
+      if (finalShots){ try { zooms = await tsShotZooms(gold.url, finalShots, fr.dur, sig, prog); } catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "Slow zooms couldn't be measured (" + (e.message || e) + ")."; } }
+      return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [], zooms,
+               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale })), warn };
     };
     let M = tsMeasured.get(mKey);
     if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); tsMeasured.set(mKey, M); }
     warn = M.warn;
-    const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut } = M;
+    const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut, zooms } = M;
     const t0 = Date.now(); prog("Asking Claude… 0s (usually under two minutes)");
     timer = setInterval(() => prog("Asking Claude… " + Math.round((Date.now() - t0) / 1000) + "s (usually under two minutes)"), 1000);
     const kill = setTimeout(() => tsCtl && tsCtl.abort(), 260000);
     let res, data;
     try {
       res = await fetch("/api/synth", { method: "POST", signal: sig, headers: { "content-type": "application/json", "x-check-password": tcPass },
-        body: JSON.stringify({ sheets, spectro, transcript, audio, prompt: orig, multi, feedback, source: srcBody, skipSheets, shots: shotsOut, mode: revise ? "revise" : "fresh",
+        body: JSON.stringify({ sheets, spectro, transcript, audio, prompt: orig, multi, feedback, source: srcBody, skipSheets, shots: shotsOut, zooms, mode: revise ? "revise" : "fresh",
           previous: prevRec ? { new_prompt: prevRec.newP || "", merged_prompt: prevRec.merged || "" } : null, video: { duration: fr.dur, width: fr.W, height: fr.H, frames: fr.n } }) });
       data = await res.json().catch(() => null);
     } finally { clearTimeout(kill); }
@@ -3129,7 +3166,7 @@ async function tsRun(){
     if (res.status === 404){ if (mine()) tsStat("Retest isn't set up on this site yet: the api/synth.js file is missing from the deployment.", true); return; }
     if (res.status === 413){ if (mine()) tsStat("The golden edit's frames were too large to send in one request.", true); return; }
     if (!res.ok || !data || !data.report){ if (mine()) tsStat((data && data.error) || ("The retest failed (HTTP " + res.status + ")."), true); return; }
-    const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut,
+    const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut, zooms,
       revised: revise ? { newP: prevRec.newP || "", merged: prevRec.merged || "" } : null };
     const a = tsAll(); a[key] = rec; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {}
     if (mine()){ tsLoad(); tsStat(warn ? "Done, with a warning below." : "Done."); }
