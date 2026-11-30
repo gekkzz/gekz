@@ -2691,8 +2691,13 @@ function tsZoomAt(img, thumb){
   return { same: +same.toFixed(1), zoomErr: +z.e.toFixed(1), scale: +z.s.toFixed(2), dir: z.dir };
 }
 function tsShotKind(m, c){
-  if (m.same < 4) return c && c.change >= 10 && c.change >= 3 * c.base ? "jump_cut" : "none";   /* same framing: a jump cut if the change was big and sudden, otherwise just motion */
-  if (m.zoomErr < 0.55 * m.same && m.zoomErr < 9) return m.dir === "in" ? "punch_in" : "punch_out";
+  const edge = m.scale >= 2.5;                                                   /* a fit that runs to the end of the search range is a bad fit, not a real zoom */
+  const punch = m.dir === "in" ? "punch_in" : "punch_out";
+  if (m.same < 4){                                                               /* nearly the same picture: a small punch-in (10-25%) still looks similar, so check the zoom fit first */
+    if (!edge && m.zoomErr < 0.75 * m.same) return punch;
+    return c && c.change >= 10 && c.change >= 3 * c.base ? "jump_cut" : "none";  /* same framing: a jump cut if the change was big and sudden, otherwise just motion */
+  }
+  if (!edge && m.zoomErr < 0.55 * m.same && m.zoomErr < 9) return punch;
   return "cut";
 }
 /* slow zooms inside a shot (a push-in or pull-out across the shot, as opposed to an instant punch-in at a cut):
@@ -2721,7 +2726,12 @@ async function tsShotZooms(url, cuts, dur, sig, prog){
       const all = tsPairZoom(fa, fb), h1 = tsPairZoom(fa, fm), h2 = tsPairZoom(fm, fb);
       const dir = x => x > 1.02 ? 1 : x < 0.98 ? -1 : 0, d = dir(all.s);
       const steady = d !== 0 && dir(h1.s) !== -d && dir(h2.s) !== -d && (dir(h1.s) === d || dir(h2.s) === d);
-      if (steady && (all.s >= 1.06 || all.s <= 0.94) && all.e < 0.8 * all.same) out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +all.s.toFixed(2), kind: all.s > 1 ? "push_in" : "pull_out" });
+      /* guards against false zooms when the picture's content changes (an object set down, a tilt to something else):
+         the zoom must stay inside a believable range (fits that hit the search limit are bad fits), must explain most of
+         the difference between the frames, and the two halves must add up to the whole */
+      const real = x => x.s > 0.68 && x.s < 1.47;
+      const adds = Math.abs(Math.log(h1.s * h2.s / all.s)) < 0.06;
+      if (steady && real(all) && real(h1) && real(h2) && adds && (all.s >= 1.06 || all.s <= 0.94) && all.e < 0.6 * all.same) out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +all.s.toFixed(2), kind: all.s > 1 ? "push_in" : "pull_out" });
     }
   } finally { v.removeAttribute("src"); v.load(); }
   return out;
