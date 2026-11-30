@@ -20,7 +20,8 @@ const SYSTEM = `You write synthetic prompts for AI video-editing tasks. A creato
 
 You get:
 - CONTACT SHEETS: frames sampled from the golden edit, in time order (left to right, top to bottom, sheet after sheet). The small label on each frame is its time in seconds, for your orientation only.
-- TRANSCRIPT: what is said in the edit, transcribed automatically (it can mishear words; it may be missing if the audio could not be read).
+- TRANSCRIPT: what is said in the edit, transcribed automatically, as short timed phrases (it can mishear words; it may be missing if the audio could not be read).
+- TIMELINE: the spoken phrases and the measured edits (cuts, punch-ins, jump cuts, slow zooms) merged into one list in time order. Use it with the frame labels on the contact sheets (the time each frame was taken) to see exactly which line is being said when something happens.
 - SHOT CHANGES (measured, may be missing): every cut in the golden edit, found frame by frame, with its time and type. "punch_in" means the shot after the cut is the same footage magnified (a punch-in or zoom on the same moment), with the magnification; "punch_out" is the reverse; "jump_cut" means the same framing jumps to a different moment or take (a jump cut); "cut" means a different shot, take or angle.
 - SLOW ZOOMS (measured, may be missing): gradual push-ins and pull-outs that happen across a shot (the picture slowly grows or shrinks while the shot plays), with how far they go. These are different from punch-ins, which are instant at a cut. These are measurements and are reliable; the contact sheets are too coarse to show punch-ins.
 - SOURCE MAP (measured by matching the golden edit's frames against the task's source clips): for each shot, the clip and source moment it comes from and the speed it plays at (1x is normal; 2x is sped up; 0.5x is slowed down). Punch-in shots continue the previous shot's moment. "still" shots have no motion, so their speed can't be measured. Unmatched shots are listed as such.
@@ -46,6 +47,7 @@ Content rules for every prompt:
 - Always describe each piece of on-screen text's look along with it: the text colour, any outline or shadow and its colour (for example "white text with a black outline"), any box, bar, bubble, badge or banner behind it with its colour and shape (for example "in a white speech bubble", "on a red bar"), any graphic, icon or emoji that comes with it, and roughly where it sits (top, above my head, bottom). Describe only what the frames show; if a detail is unclear, leave that detail out.
 - Spoken lines: when the edit is built around talking (dialogue, a skit, someone answering an off-camera voice), reference the lines of EVERY speaker, including off-camera voices, as short paraphrased summaries in the creator's voice, and use them to place the edits ("after she yells that I never listen, punch in as I wave her off"; "her voice off camera keeps going at me about the noise while I…"). Work out who is speaking from the transcript and the frames (is the person on screen talking, or is it a voice from off camera?); when it is unclear who says a line, describe it without naming the speaker. Paraphrase, never quote whole lines word for word, and never invent a line the transcript doesn't support.
 - Voiceover or narration (one narrator talking over the footage): request it in simple, general terms (for example "Include my voiceover describing the steps in my routine"); you may still point to moments by what the narration is about at that point. If there is no speech, do not mention a voiceover.
+- Timing: place every edit and every on-screen element (caption, sticker, emoji) on the line being spoken AT that moment, found by matching its time (the frame label where it first appears, or its time in SHOT CHANGES / SLOW ZOOMS) to the phrase covering that time in the TIMELINE. Never attach it to a neighbouring line. When two things happen close together (for example a punch-in on one line, then emojis appearing on the next line), describe them as two separate beats in order, each with its own line ("punch in as I say they're just resting near my ears, then as I ask if she wants me to take them off in this economy, three crying emojis pop up above my head"). If an element appears between two lines, tie it to the action on screen instead of a line.
 - Context for every edit: anchor each punch-in, zoom, cut, caption, sticker, sound or speed change to an unambiguous moment: what is being said (paraphrased) and what is visibly happening. A phrase like "punch in on my excuse" is too vague; write "punch in when I tell her I can't hear her because of my headphones, pointing at my ear". Cover the structure fully: every distinct beat of the video in order, so someone could rebuild the edit from the prompt alone.
 - Music: only say whether there is music. If music is present, ask for background music in general terms; if not, do not ask for music (you may say no music if that matters). No genre, tempo, beat or sync details.
 - Do not invent anything you cannot see or hear. If something is unclear, leave it out rather than guess.
@@ -126,6 +128,14 @@ export default async function handler(req, res) {
   const shots = Array.isArray(body.shots) ? body.shots.slice(0, 200) : null;
   const src = body.source && typeof body.source === "object" ? body.source : null;
   const zooms = Array.isArray(body.zooms) ? body.zooms.slice(0, 100) : null;
+  /* one time-ordered list of what is said and what the edit does */
+  const tl = [];
+  const tr0 = body.transcript;
+  if (tr0 && Array.isArray(tr0.chunks)) tr0.chunks.slice(0, 600).forEach(c => { if (num(c.start) != null) tl.push([c.start, `${num(c.start, 2)}-${num(c.end, 2) ?? "?"} s: said "${String(c.text || "").trim().slice(0, 200)}"`]); });
+  (shots || []).forEach(x => tl.push([x.t, `${num(x.t, 2)} s: ${x.kind === "punch_in" ? "PUNCH IN" : x.kind === "punch_out" ? "PUNCH OUT" : x.kind === "jump_cut" ? "JUMP CUT" : "CUT"}`]));
+  (zooms || []).forEach(z => tl.push([z.t0, `${num(z.t0, 2)}-${num(z.t1, 2)} s: SLOW ${z.kind === "pull_out" ? "PULL-OUT" : "PUSH-IN"} across the shot`]));
+  tl.sort((a, b) => a[0] - b[0]);
+  const tlTxt = tl.length ? tl.map(x => x[1]).join("\n") : "(not available)";
   const zoomTxt = !zooms ? "(not measured)" : zooms.length ? zooms.map(z => `${num(z.t0, 2)}-${num(z.t1, 2)} s: slow ${z.kind === "pull_out" ? "pull-out" : "push-in"} across the shot (about ${num(z.scale, 2)}x)`).join("\n") : "(no slow zooms found)";
   const skipSheets = (Array.isArray(body.skipSheets) ? body.skipSheets : []).filter(isB64Jpeg).slice(0, 4);
   const cl = x => String(x == null ? "" : x).replace(/[\u0000-\u001f]/g, " ").slice(0, 80);
@@ -183,7 +193,7 @@ export default async function handler(req, res) {
   }
   content.push({ type: "text", text:
     `<video>\nlength: ${num(v.duration)} s; size: ${parseInt(v.width) || "?"}x${parseInt(v.height) || "?"} (${(+v.height > +v.width) ? "tall/vertical" : "wide"}); frames shown: ${parseInt(v.frames) || "?"}\n</video>\n\n`
-    + `<shot_changes>\n${shotTxt}\n</shot_changes>\n\n<slow_zooms>\n${zoomTxt}\n</slow_zooms>\n\n<source_map>\n${srcTxt}\n</source_map>\n\n<edl>\n${edlTxt}\n</edl>\n\n<left_out_parts>\n${skipTxt}\n</left_out_parts>\n\n<added_sound>\n${addTxt}\n</added_sound>\n\n<transcript>\n${transcript}\n</transcript>\n\n<audio>\n${audioLines.join("\n")}\n</audio>\n\n`
+    + `<shot_changes>\n${shotTxt}\n</shot_changes>\n\n<slow_zooms>\n${zoomTxt}\n</slow_zooms>\n\n<timeline>\n${tlTxt}\n</timeline>\n\n<source_map>\n${srcTxt}\n</source_map>\n\n<edl>\n${edlTxt}\n</edl>\n\n<left_out_parts>\n${skipTxt}\n</left_out_parts>\n\n<added_sound>\n${addTxt}\n</added_sound>\n\n<transcript>\n${transcript}\n</transcript>\n\n<audio>\n${audioLines.join("\n")}\n</audio>\n\n`
     + `<original_prompt>\n${prompt || "(empty)"}\n</original_prompt>\n\n`
     + `<multi_take_notes>\n${multi || "(empty)"}\n</multi_take_notes>\n\n`
     + (feedback.length
