@@ -750,8 +750,10 @@ let cur = null;            /* current task */
 let dirty = false;
 const NOTASK = newTaskState(null);   /* holds videos/notes before any CSV is loaded */
 
+/* tLabel: how a task is named on screen ("sample_01 · Edit 2 of 2" for paired tasks); t.key: its unique key for storage */
+const tLabel = t => !t ? "" : t.id + (t.parts > 1 ? " \u00b7 Edit " + t.part + " of " + t.parts : "");
 function newTaskState(rowIndex){
-  return { n: rowIndex, id: "", rows: [], base: {}, extra: { I: [], E: [] }, text: {},
+  return { n: rowIndex, id: "", key: "", rows: [], base: {}, extra: { I: [], E: [] }, text: {},
            undo: [], vids: { clips: [], active: null, gold: null, gen: null } };
 }
 const sc = (rowIndex, key) => { const i = sheet && sheet.ix[key]; return i >= 0 ? (sheet.rows[rowIndex][i] ?? "") : ""; };
@@ -817,13 +819,24 @@ function load(text, name){
   if (missing.length) return note("This doesn't look like a task sheet: missing column(s) " + missing.join(", ") + ".");
   saveTexts();
   if (cur) hideVids(cur);
-  const oldVids = {}; tasks.forEach(t => { oldVids[t.id] = t; });
+  const oldVids = {}; tasks.forEach(t => { oldVids[t.key] = t; });
   saveNow(); saveKey = null;
   megaRoots = {};   /* a new sheet may link to files added to the folder since it was last read */
   sheet = { head, rows: rows.slice(1), ix, name };
-  tasks = sheet.rows.map((r, i) => (r[ix.id] || "").trim() ? parseTask(i) : null).filter(Boolean);
+  /* Paired tasks: a row with no task ID but its own content (prompt, videos or rubric) is another edit of the task
+     above it, e.g. two bundles of source clips, golden edit, generated video and rubric under one task ID. Each row
+     stays its own task in the list and writes back to its own row; the first edit keeps the plain ID as its key, so
+     ordinary one-row tasks behave exactly as before. */
+  tasks = []; let above = null;
+  sheet.rows.forEach((r, i) => {
+    if ((r[ix.id] || "").trim()){ above = parseTask(i); tasks.push(above); return; }
+    if (above && ["prompt", "src", "gold", "gen", "pos"].some(k => ix[k] >= 0 && (r[ix[k]] || "").trim())){
+      const t = parseTask(i); t.id = above.id; (above.group || (above.group = [above])).push(t); t.group = above.group; tasks.push(t);
+    }
+  });
+  tasks.forEach(t => { t.key = t.id; if (t.group){ t.part = t.group.indexOf(t) + 1; t.parts = t.group.length; if (t.part > 1) t.key = t.id + "#" + t.part; } });
   /* reloading a sheet keeps videos already loaded for tasks with the same ID */
-  tasks.forEach(t => { const o = oldVids[t.id]; if (o){ t.vids = o.vids; delete oldVids[t.id]; } });
+  tasks.forEach(t => { const o = oldVids[t.key]; if (o){ t.vids = o.vids; delete oldVids[t.key]; } });
   Object.values(oldVids).forEach(clearVids);
   /* videos and notes added before the sheet was loaded go to the first task */
   const first = sortedTasks()[0] || null;
@@ -837,7 +850,7 @@ function load(text, name){
   note("");
   sheetHash = hashText(text);
   sheetRecSave(name, text, sheetHash);
-  const lastId = lastTaskGet(sheetHash), last = lastId && tasks.find(t => t.id === lastId);
+  const lastId = lastTaskGet(sheetHash), last = lastId && tasks.find(t => t.key === lastId);
   selectTask(last || first);                                  /* reopen on the task you were on with this sheet */
   saveKey = SAVE_PREFIX + sheetHash; $("saveInd").textContent = ""; $("saveInd").classList.remove("err");
   offerRestore();
@@ -860,7 +873,7 @@ async function sheetRestore(){
   const o = await kvGet(SHEET_KEY);
   if (sheet || !o || !o.text || !(Date.now() - o.at < SHEET_KEEP_DAYS * 864e5)) return;
   load(o.text, o.name);
-  if (cur && (o.megaTasks || []).includes(cur.id)) megaLoad();
+  if (cur && (o.megaTasks || []).includes(cur.key)) megaLoad();
 }
 
 /* tasks always in the sheet's own row order, narrowed by the Search box (matches task ID or category) */
@@ -872,15 +885,15 @@ function fillTaskSel(){
   const list = sortedTasks();
   $("taskSel").innerHTML = list.map(t => {
     const cat = sc(t.n, "cat").trim();
-    return '<option value="' + escA(t.id) + '">' + (t.n + 2) + ". " + esc(t.id) + (cat ? " \u2014 " + esc(cat) : "") + '</option>';   /* t.n + 2 = the row in the spreadsheet (row 1 is the header) */
+    return '<option value="' + escA(t.key) + '">' + (t.n + 2) + ". " + esc(tLabel(t)) + (cat ? " \u2014 " + esc(cat) : "") + '</option>';   /* t.n + 2 = the row in the spreadsheet (row 1 is the header) */
   }).join("");
-  if (cur && list.includes(cur)) $("taskSel").value = cur.id;
+  if (cur && list.includes(cur)) $("taskSel").value = cur.key;
   markCurOpt();
   const q = $("taskSearch").value.trim();
   $("tfound").textContent = q ? (list.length ? list.length + " match" + (list.length === 1 ? "" : "es") : "No matches") : "";
   updNav();
 }
-function markCurOpt(){ for (const o of $("taskSel").options) o.classList.toggle("cur", !!cur && o.value === cur.id); }
+function markCurOpt(){ for (const o of $("taskSel").options) o.classList.toggle("cur", !!cur && o.value === cur.key); }
 function updNav(){
   const list = sortedTasks(), i = cur ? list.indexOf(cur) : -1;
   $("prevT").disabled = i <= 0; $("nextT").disabled = i < 0 || i >= list.length - 1;
@@ -907,19 +920,19 @@ function selectTask(t){
   showVids(cur || NOTASK);
   tcReset(); megaHide(); tsLoad();
   if (cur){
-    $("taskSel").value = cur.id;
+    $("taskSel").value = cur.key;
     markCurOpt();
     const bits = [sc(cur.n, "cat"), sc(cur.n, "model"), sc(cur.n, "dur") ? sc(cur.n, "dur") + " s" : ""].map(s => s.trim()).filter(Boolean);
     $("tmeta").textContent = bits.join(" \u00b7 ");
-    $("rheadTask").textContent = cur.id;
+    $("rheadTask").textContent = tLabel(cur);
   }
   updNav(); draw(); updUndo(); setMegaBtn();
-  if (cur && sheetHash) lastTaskSet(sheetHash, cur.id);
+  if (cur && sheetHash) lastTaskSet(sheetHash, cur.key);
   if (cur && cur.mega === "ready") warmTask(cur);
   Object.values(slots).forEach(el => { if (el !== slots.rubric) el.scrollTop = 0; });
   if (curTab === "rubric") window.scrollTo(0, 0);
 }
-$("taskSel").addEventListener("change", () => selectTask(tasks.find(t => t.id === $("taskSel").value) || null));
+$("taskSel").addEventListener("change", () => selectTask(tasks.find(t => t.key === $("taskSel").value) || null));
 $("prevT").addEventListener("click", () => { const l = sortedTasks(), i = l.indexOf(cur); if (i > 0) selectTask(l[i - 1]); });
 $("nextT").addEventListener("click", () => { const l = sortedTasks(), i = l.indexOf(cur); if (i >= 0 && i < l.length - 1) selectTask(l[i + 1]); });
 /* typing in Search narrows the Task menu and opens the first match if the current task no longer fits */
@@ -1103,7 +1116,7 @@ function buildCSV(){
       const s = scoreOf(t); if (s.pct != null) set(t.n, "score", s.pct.toFixed(2) + "%");
     }
     Object.keys(TEXTS).forEach(k => { if (t.text[k] !== sc(t.n, k)) set(t.n, k, t.text[k]); });
-    t.rows.forEach(r => { if (r.id && !r.ev) missingVerdicts.push(t.id + " " + r.id); });
+    t.rows.forEach(r => { if (r.id && !r.ev) missingVerdicts.push(tLabel(t) + " " + r.id); });
   });
   return { csv: toCSV([sheet.head].concat(out)), missingVerdicts };
 }
@@ -1515,9 +1528,9 @@ function flagsAll(){
 }
 function flagsSave(){ clearTimeout(flagsSave._t); flagsSave._t = setTimeout(() => { try { localStorage.setItem(FLAG_STORE, JSON.stringify(flagsAll())); } catch (_) {} }, 300); }
 function flagsOf(t){
-  if (!t || !t.id || !sheetHash) return [];
+  if (!t || !t.key || !sheetHash) return [];
   const all = flagsAll(), s = all[sheetHash] || (all[sheetHash] = { at: Date.now(), t: {} });
-  return s.t[t.id] || (s.t[t.id] = []);
+  return s.t[t.key] || (s.t[t.key] = []);
 }
 const rowKey = (r, n) => "r:" + ((r.id || "").trim() || "#" + (n + 1));
 const flagHas = (t, k) => flagsOf(t).some(f => f.k === k);
@@ -1736,7 +1749,7 @@ async function askLoad(spec, avoid = -1, genSec = null, genEnd = null){
   if (megaBusy){ flash("This task's videos are still loading. Try the timestamp again in a moment."); return; }
   const dlg = $("askDlg"), t = cur;
   const streaming = await canStream();
-  $("askTxt").textContent = "Task " + t.id + "'s videos aren't loaded yet, so this timestamp (" + spec + ") can't be shown. "
+  $("askTxt").textContent = "Task " + tLabel(t) + "'s videos aren't loaded yet, so this timestamp (" + spec + ") can't be shown. "
     + (streaming ? "Confirm to load its source clips, golden edit and generated video from MEGA. They start playing within a few seconds, and you'll be taken to this moment."
                  : "Confirm to download its source clips, golden edit and generated video from MEGA. Large files can take a while; you'll be taken to this moment when the clips are ready.");
   dlg._spec = spec; dlg._task = t; dlg._avoid = avoid; dlg._gen = genSec; dlg._genEnd = genEnd;
@@ -2017,7 +2030,7 @@ async function megaLoad(opts = {}){
   t.mega = "loading"; setMegaBtn(); note("");
   let ok = false;
   try { ok = await megaLoadInner(opts); } finally { t.mega = ok ? "ready" : "idle"; if (t === cur) setMegaBtn(); }
-  if (ok){ warmTask(t); sheetRecMega(t.id); }
+  if (ok){ warmTask(t); sheetRecMega(t.key); }
   return ok;
 }
 
@@ -2162,7 +2175,7 @@ async function megaLoadInner(opts){
   const usedLayout = [];
   try {
     for (const [k, label] of want){
-      const node = await megaNode(sc(t.n, k), { task: t.id, k, col: COL[k], used: usedLayout });
+      const node = await megaNode(sc(t.n, k), { task: t.parts > 1 ? "" : t.id, k, col: COL[k], used: usedLayout });
       if (k === "src"){
         const files = node.directory ? (node.children || []).filter(f => !f.directory && /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name || "")) : [node];
         files.sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" }));
@@ -2194,7 +2207,7 @@ async function megaLoadInner(opts){
       Promise.all(vids.map(v => v.readyState >= 1 || v.error ? null : new Promise(res => { v.addEventListener("loadedmetadata", res, { once: true }); v.addEventListener("error", res, { once: true }); }))),
       new Promise(res => setTimeout(res, 30000))]);
     megaBusy = false;
-    megaPanel(todo.length ? "Streaming " + todo.length + " video(s) for task " + t.id + ". They play straight away; only what you watch is downloaded." : "All of this task's videos are already loaded.",
+    megaPanel(todo.length ? "Streaming " + todo.length + " video(s) for task " + tLabel(t) + ". They play straight away; only what you watch is downloaded." : "All of this task's videos are already loaded.",
               items.map(it => ({ label: it.label, status: have.has(it.f.name) ? "already loaded" : "streaming", done: true })));
     return true;
   }
@@ -2204,10 +2217,10 @@ async function megaLoadInner(opts){
   if (!items.length){ megaBusy = false; megaPanel("All of this task's videos are already loaded.", []); return true; }
   const total = items.reduce((s, it) => s + (it.f.size || 0), 0);
   megaBusy = false; megaPanel("Ready", items.map(it => ({ label: it.label, status: mb(it.f.size || 0) })));
-  if (!opts.preconfirmed && !confirm("Download " + items.length + " video file(s) for task " + t.id + " from MEGA (" + mb(total) + ")?\n\nLarge downloads can take a while, and MEGA limits how much can be downloaded without an account.")){ megaHide(); return false; }
+  if (!opts.preconfirmed && !confirm("Download " + items.length + " video file(s) for task " + tLabel(t) + " from MEGA (" + mb(total) + ")?\n\nLarge downloads can take a while, and MEGA limits how much can be downloaded without an account.")){ megaHide(); return false; }
   megaBusy = true; megaStreams = [];
   const rows = items.map(it => ({ label: it.label, status: "waiting" }));
-  megaPanel("Downloading for task " + t.id + "…", rows);
+  megaPanel("Downloading for task " + tLabel(t) + "…", rows);
   let failed = null, done = 0;
   for (let i = 0; i < items.length && megaBusy; i++){
     const it = items[i];
@@ -2226,7 +2239,7 @@ async function megaLoadInner(opts){
   }
   const stopped = !megaBusy;
   megaBusy = false; megaStreams = [];
-  megaPanel(stopped ? "Stopped. " + done + " of " + items.length + " downloaded." : failed ? "Stopped after an error. " + done + " of " + items.length + " downloaded." : "All " + done + " video(s) loaded for task " + t.id + ".", rows, failed);
+  megaPanel(stopped ? "Stopped. " + done + " of " + items.length + " downloaded." : failed ? "Stopped after an error. " + done + " of " + items.length + " downloaded." : "All " + done + " video(s) loaded for task " + tLabel(t) + ".", rows, failed);
   return !stopped && !failed && done > 0;
 }
 function megaErr(e){
@@ -2340,7 +2353,7 @@ const TS_ASR_MODEL = "Xenova/whisper-base";
 const TS_TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1/dist/transformers.min.js";
 const TS_BUDGET = 3.4e6;                       /* base64 bytes of images per request (Vercel takes about 4.5 MB) */
 let tsBusy = false, tsTask = null, tsCtl = null, tsWorker = null, tsAsrReq = 0;
-const tsKey = () => cur && sheetHash ? sheetHash + "|" + cur.id : null;
+const tsKey = () => cur && sheetHash ? sheetHash + "|" + cur.key : null;
 function tsAll(){
   let a = {}; try { a = JSON.parse(localStorage.getItem(TS_STORE) || "{}") || {}; } catch (_) {}
   const cut = Date.now() - TS_KEEP_DAYS * 864e5; Object.keys(a).forEach(k => { if (!(a[k] && a[k].at > cut)) delete a[k]; });
@@ -2361,7 +2374,7 @@ function tsLoad(){
   $("tsPw").hidden = true;
   $("tsFb").hidden = !r; $("tsFb").value = (r && r.draft) || "";
   if (!tsBusy) tsStat(r ? "" : TS_IDLE);
-  else if (tsTask !== cur) tsStat("A retest is still running for task " + (tsTask ? tsTask.id : "") + ". Its prompts will be saved there.");
+  else if (tsTask !== cur) tsStat("A retest is still running for task " + (tsTask ? tLabel(tsTask) : "") + ". Its prompts will be saved there.");
   if (!r){ $("tsOut").hidden = true; return; }
   $("tsOut").hidden = false;
   $("tsNew").value = r.newP || ""; $("tsMerged").value = r.merged || "";
@@ -3226,7 +3239,7 @@ function snapshot(){
       e.rows = t.rows.map(r => { const o = {}; ROWF.forEach(k => { if (r[k] !== undefined) o[k] = r[k]; }); return o; });
     const tx = {}; Object.keys(TEXTS).forEach(k => { if (t.text[k] !== sc(t.n, k)) tx[k] = t.text[k]; });
     if (Object.keys(tx).length) e.text = tx;
-    if (e.rows || e.text) out[t.id] = e;
+    if (e.rows || e.text) out[t.key] = e;
   });
   return out;
 }
@@ -3252,18 +3265,18 @@ function clearSave(){ clearTimeout(saveTimer); saveTimer = null; if (saveKey) ls
 function offerRestore(){
   let saved = null; try { saved = JSON.parse(lsGet(saveKey) || "null"); } catch (_) {}
   if (!saved || !saved.tasks) return;
-  const ids = Object.keys(saved.tasks).filter(id => tasks.some(t => t.id === id));
+  const ids = Object.keys(saved.tasks).filter(id => tasks.some(t => t.key === id));
   if (!ids.length){ lsDel(saveKey); return; }
   const dlg = $("restoreDlg");
   $("restoreTitle").textContent = "Restore your unsaved edits from " + fmtWhen(saved.savedAt) + "?";
-  $("restoreTxt").textContent = "This browser kept edits to " + ids.length + " task" + (ids.length === 1 ? "" : "s") + " in this sheet that weren't downloaded (" + ids.slice(0, 4).join(", ") + (ids.length > 4 ? " and " + (ids.length - 4) + " more" : "") + "). Restore puts them back. Discard deletes them and keeps the sheet as it is.";
+  $("restoreTxt").textContent = "This browser kept edits to " + ids.length + " task" + (ids.length === 1 ? "" : "s") + " in this sheet that weren't downloaded (" + ids.slice(0, 4).map(k => tLabel(tasks.find(t => t.key === k))).join(", ") + (ids.length > 4 ? " and " + (ids.length - 4) + " more" : "") + "). Restore puts them back. Discard deletes them and keeps the sheet as it is.";
   dlg._saved = saved; dlg._key = saveKey;
   if (dlg.showModal) dlg.showModal(); else dlg.setAttribute("open", "");
   $("restoreYes").focus();
 }
 function applySaved(saved){
   Object.keys(saved.tasks).forEach(id => {
-    const t = tasks.find(x => x.id === id), e = saved.tasks[id]; if (!t) return;
+    const t = tasks.find(x => x.key === id), e = saved.tasks[id]; if (!t) return;
     if (Array.isArray(e.rows)) t.rows = e.rows.map(o => {
       const r = { id: "", kind: "I", w: "", ts: "", crit: "", ev: "", why: "" }; ROWF.forEach(k => { if (o[k] !== undefined) r[k] = o[k]; });
       if (!r.o) r.o = { id: "", kind: r.kind, w: "", ts: "", crit: "", ev: "", why: "" };
@@ -3553,14 +3566,14 @@ function vposFlush(){
   try { const all = vposAll(), cut = Date.now() - KEEP_MS; Object.keys(all).forEach(h => { if (!all[h] || all[h].at < cut) delete all[h]; }); localStorage.setItem(VPOS_KEY, JSON.stringify(all)); } catch (_) {}
 }
 function vposSave(t, key, sec){
-  if (!sheetHash || !t || !t.id || !isFinite(sec)) return;
+  if (!sheetHash || !t || !t.key || !isFinite(sec)) return;
   const all = vposAll(), s = all[sheetHash] || (all[sheetHash] = { at: 0, t: {} });
-  s.at = Date.now(); (s.t[t.id] || (s.t[t.id] = {}))[key] = Math.round(sec * 100) / 100;
+  s.at = Date.now(); (s.t[t.key] || (s.t[t.key] = {}))[key] = Math.round(sec * 100) / 100;
   clearTimeout(vposTimer); vposTimer = setTimeout(vposFlush, 1000);
 }
-function vposGet(t, key){ const s = sheetHash && t && t.id && vposAll()[sheetHash]; return s && s.t && s.t[t.id] ? s.t[t.id][key] : undefined; }
+function vposGet(t, key){ const s = sheetHash && t && t.key && vposAll()[sheetHash]; return s && s.t && s.t[t.key] ? s.t[t.key][key] : undefined; }
 function vposTrack(player, host, t, key){
-  const v = host.querySelector("video"); if (!v || !t || !t.id) return;
+  const v = host.querySelector("video"); if (!v || !t || !t.key) return;
   let last = 0;
   const save = () => { if (v.readyState >= 1 && !v.error) vposSave(t, key, v.currentTime); };
   v.addEventListener("pause", save); v.addEventListener("seeked", save);
