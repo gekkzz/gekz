@@ -2554,8 +2554,10 @@ self.onmessage = async e => {
     }
     if (!asr) asr = await pipeline("automatic-speech-recognition", "${TS_ASR_MODEL}", { dtype: "q8", device: "wasm", progress_callback: progress(id) });
     self.postMessage({ id, phase: "run" });
-    const out = await asr(pcm, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: true });
-    self.postMessage({ id, out: { text: out.text || "", chunks: (out.chunks || []).map(c => ({ start: c.timestamp[0], end: c.timestamp[1], text: c.text })) } });
+    let out, words = true;
+    try { out = await asr(pcm, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: "word" }); }
+    catch (_) { words = false; out = await asr(pcm, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: true }); }
+    self.postMessage({ id, out: { text: out.text || "", words, chunks: (out.chunks || []).map(c => ({ start: c.timestamp[0], end: c.timestamp[1], text: c.text })) } });
   } catch (err) { if (classify) cls = null; else asr = null; self.postMessage({ id, error: String((err && err.message) || err) }); }
 };`;
   tsWorker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
@@ -2581,6 +2583,19 @@ function tsAsr(pcm, sig, prog){
   });
 }
 
+/* word timings -> short phrases, split at pauses and sentence ends, so each spoken line gets its own start and end
+   (this is what lets Claude tell which line an edit or sticker lands on when two lines come close together) */
+function tsPhrases(tr){
+  if (!tr || !tr.words || !Array.isArray(tr.chunks) || !tr.chunks.length) return tr;
+  const out = []; let cur = null;
+  for (const w of tr.chunks){
+    const s = w.start, e = w.end != null ? w.end : w.start, t = String(w.text || "");
+    if (cur && (s - cur.end > 0.35 || /[.?!]$/.test(cur.text.trim()) || e - cur.start > 4)){ out.push(cur); cur = null; }
+    if (!cur) cur = { start: s, end: e, text: t.trim() }; else { cur.end = e; cur.text += (/^\s/.test(t) ? "" : " ") + t.replace(/^\s+/, " ").replace(/^ /, " "); cur.text = cur.text.replace(/\s+/g, " ").trim(); }
+  }
+  if (cur) out.push(cur);
+  return { text: tr.text, chunks: out.map(c => ({ start: +c.start.toFixed(2), end: +c.end.toFixed(2), text: c.text })), phrases: true };
+}
 /* loudness numbers and a spectrogram picture for the music check */
 function tsFFT(re, im){
   const n = re.length;
@@ -3120,7 +3135,7 @@ async function tsRun(){
         if (!bytes) throw new Error("the file couldn't be read");
         pcm = await tsAudio(bytes, fr.dur);
         tsCheck(sig);
-        transcript = await tsAsr(pcm, sig, prog);
+        transcript = tsPhrases(await tsAsr(pcm, sig, prog));
       } catch (e) {
         if (e.name === "AbortError") throw e;
         warn = (warn ? warn + " " : "") + (pcm ? "The speech model couldn't run (" + (e.message || e) + "), so the voiceover part is a guess from the frames; the music check still used the audio."
