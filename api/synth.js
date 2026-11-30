@@ -21,6 +21,7 @@ const SYSTEM = `You write synthetic prompts for AI video-editing tasks. A creato
 You get:
 - CONTACT SHEETS: frames sampled from the golden edit, in time order (left to right, top to bottom, sheet after sheet). The small label on each frame is its time in seconds, for your orientation only.
 - TRANSCRIPT: what is said in the edit, transcribed automatically (it can mishear words; it may be missing if the audio could not be read).
+- SHOT CHANGES (measured, may be missing): every cut in the golden edit, found frame by frame, with its time and type. "punch_in" means the shot after the cut is the same footage magnified (a punch-in or zoom on the same moment), with the magnification; "punch_out" is the reverse; "cut" means a different shot, take or angle. These are measurements and are reliable; the contact sheets are too coarse to show punch-ins.
 - AUDIO: a spectrogram image (top strip: loudness over time, shaded where speech was detected; below: frequencies 0 to 4 kHz over time) and a few loudness numbers, for deciding whether music is present.
 - ORIGINAL PROMPT: the prompt currently on the task, which may be inaccurate or empty.
 - MULTI-TAKE NOTES (may be empty): a reviewer's notes on moments in the raw clips where the creator recorded several takes, often saying which takes are acceptable, preferred or not acceptable. They may mention clip numbers and times.
@@ -40,11 +41,14 @@ Content rules for every prompt:
 - Voiceover or narration: request it in simple, general terms (for example "Include my voiceover describing the steps in my routine"). Never quote the spoken words and never summarize them line by line. If there is no speech, do not mention a voiceover. If people speak on camera, you may ask to keep that audio in general terms.
 - Music: only say whether there is music. If music is present, ask for background music in general terms; if not, do not ask for music (you may say no music if that matters). No genre, tempo, beat or sync details.
 - Do not invent anything you cannot see or hear. If something is unclear, leave it out rather than guess.
+- Punch-ins and zooms: take them ONLY from SHOT CHANGES. Request every punch_in (and punch_out to the same footage), tied to what is happening or being said at that moment: line the time up with the transcript times to see which line it lands on (for example "punch in close on my face for my second and third answers"). Group them only when the grouping is exactly right ("punch in on each answer" only if every answer is punched in). Never add a punch-in or zoom that is not listed. If SHOT CHANGES is missing, mention punch-ins only when the frames show an unmistakable jump in magnification of the same scene.
+- You cannot hear the audio: you only have a machine transcript and a picture of the sound. Never describe how anything sounds: no echoes, reverb, voice effects, sound effects, pitch changes, volume or delivery (shouting, whispering, a long scream). Ask for spoken lines and voices only in general terms (whose voice, on camera or off camera, a voiceover). Only reviewer feedback can add a sound detail.
+- Speed changes (sped up, slow motion, time-lapse, speed ramps) cannot be judged reliably from these inputs: never mention them unless the reviewer feedback states one, and then use the feedback's description.
 - Take choices: use the MULTI-TAKE NOTES to add short take guidance in the creator's voice, asking for the takes marked acceptable or preferred and steering away from ones marked not acceptable, described by what happens in them (for example "use the take where I get the line out cleanly", "skip the one where I laugh"), never by clip number or time. Only include take guidance the notes support; if a note clearly contradicts what the golden edit shows, follow the golden edit.
 - Reviewer feedback has the highest priority: fix every point it raises in both prompts, never reintroduce something it flagged as wrong or hallucinated, and otherwise keep what the previous prompts got right unless the frames show it is wrong.
 
 Tasks:
-0. requirements: before writing, list every concrete requirement the golden edit (plus the multi-take notes and feedback) supports, one short item each: orientation and rough length, opening, each key moment or step in order, every caption word for word, take choices, voiceover, music, ending. Then make sure new_prompt covers every item on this list, in the creator's voice.
+0. requirements: before writing, list every concrete requirement the golden edit (plus the multi-take notes and feedback) supports, one short item each: orientation and rough length, opening, each key moment or step in order, every punch-in from SHOT CHANGES and the line or moment it lands on, every caption word for word, take choices, voiceover, music, ending. Then make sure new_prompt covers every item on this list, in the creator's voice.
 1. new_prompt: write the prompt from the golden edit (with take guidance from the multi-take notes, and fixing anything the reviewer feedback raises), following the style. Do not base it on the original prompt.
 2. merged_prompt: combine the ORIGINAL PROMPT with new_prompt. For each requirement, keep the version that most accurately matches the golden edit; keep accurate details the original has that new_prompt lacks (for example intent or taste the creator expressed, like avoiding an unflattering angle, when it fits what the edit shows); drop or correct anything in the original that the golden edit contradicts; add requirements the original missed. The merged prompt follows the same voice and content rules (no timestamps, captions word for word, voiceover in general terms, music presence only); where the original prompt has a voice of its own, keep its flavour. If the original prompt is empty, return an empty string.
 3. merge_notes: short plain notes on what the merge kept, corrected, dropped or added compared to the original prompt (empty list if there is no original).
@@ -94,6 +98,10 @@ export default async function handler(req, res) {
   const spectro = isB64Jpeg(body.spectro) ? body.spectro : null;
   const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, MAX_PROMPT_CHARS) : "";
   const v = body.video || {}, a = body.audio || {};
+  const shots = Array.isArray(body.shots) ? body.shots.slice(0, 200) : null;
+  const shotTxt = !shots ? "(not measured: judge punch-ins from the frames only, conservatively)"
+    : shots.length ? shots.map(x => `${num(x.t, 2)} s: ${x.kind === "punch_in" ? `punch_in (same footage magnified ${num(x.scale, 2)}x)` : x.kind === "punch_out" ? `punch_out (same footage, zoomed out ${num(x.scale, 2)}x)` : "cut (different shot, take or angle)"}`).join("\n")
+    : "(no cuts found: one continuous shot)";
   const multi = typeof body.multi === "string" ? body.multi.trim().slice(0, MAX_PROMPT_CHARS) : "";
   const feedback = (Array.isArray(body.feedback) ? body.feedback : []).filter(f => typeof f === "string" && f.trim()).slice(-20).map(f => f.trim().slice(0, 2000));
   const prev = body.previous || {}, prevNew = typeof prev.new_prompt === "string" ? prev.new_prompt.slice(0, MAX_PROMPT_CHARS) : "", prevMerged = typeof prev.merged_prompt === "string" ? prev.merged_prompt.slice(0, MAX_PROMPT_CHARS) : "";
@@ -128,7 +136,7 @@ export default async function handler(req, res) {
   }
   content.push({ type: "text", text:
     `<video>\nlength: ${num(v.duration)} s; size: ${parseInt(v.width) || "?"}x${parseInt(v.height) || "?"} (${(+v.height > +v.width) ? "tall/vertical" : "wide"}); frames shown: ${parseInt(v.frames) || "?"}\n</video>\n\n`
-    + `<transcript>\n${transcript}\n</transcript>\n\n<audio>\n${audioLines.join("\n")}\n</audio>\n\n`
+    + `<shot_changes>\n${shotTxt}\n</shot_changes>\n\n<transcript>\n${transcript}\n</transcript>\n\n<audio>\n${audioLines.join("\n")}\n</audio>\n\n`
     + `<original_prompt>\n${prompt || "(empty)"}\n</original_prompt>\n\n`
     + `<multi_take_notes>\n${multi || "(empty)"}\n</multi_take_notes>\n\n`
     + (feedback.length
