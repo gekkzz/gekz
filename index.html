@@ -243,6 +243,10 @@ td.c-view{display:none}
 .tsinfo .stale{color:#d4a72c}
 .tsinfo p{margin:0 0 8px}
 .tsinfo .tsdim{color:var(--mut)}
+.tsrev{margin:0 0 8px}.tsrev summary{cursor:pointer;color:var(--fg)}
+.tsdiff{margin:6px 0 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:var(--fg);line-height:1.5;white-space:pre-wrap}
+.tsdiff ins{text-decoration:none;background:rgba(63,185,80,.25);border-radius:3px}
+.tsdiff del{color:#e5534b;text-decoration:line-through;opacity:.8;margin-right:4px}
 .tsreq{margin:0 0 8px}.tsreq summary{cursor:pointer;color:var(--fg)}
 #p-prompt .stage.hastc #notesPrompt{height:calc(55vh - 120px);min-height:140px}
 .tc{margin-top:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel);max-height:42vh;overflow:auto}
@@ -2355,6 +2359,7 @@ const TS_STORE = "rr-synth", TS_KEEP_DAYS = 60;
 const TS_ASR_MODEL = "Xenova/whisper-base";
 const TS_TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1/dist/transformers.min.js";
 const TS_BUDGET = 3.4e6;                       /* base64 bytes of images per request (Vercel takes about 4.5 MB) */
+const tsMeasured = new Map();   /* this session's measurements per task + golden edit + clips */
 let tsBusy = false, tsTask = null, tsCtl = null, tsWorker = null, tsAsrReq = 0;
 const tsKey = () => cur && sheetHash ? sheetHash + "|" + cur.key : null;
 function tsAll(){
@@ -2401,7 +2406,10 @@ function tsInfo(r){
           + (S.edl ? '<p><b>EDL:</b> ' + S.edl.length + ' edit' + (S.edl.length === 1 ? "" : "s") + ': ' + ["confirmed", "consistent", "contradicted", "not checked", "too short to check"].map(k => [k, S.edl.filter(e => e.status === k).length]).filter(x => x[1]).map(x => x[1] + " " + x[0]).join(", ") + '</p>' : S.edlMissing ? '<p><b>EDL:</b> none for this task</p>' : '')
           + '<p><b>Added sounds:</b> ' + (S.events.length ? S.events.map(e => fmt(e.t0) + (e.labels && e.labels.length ? " (" + esc(e.labels.slice(0, 3).map(l => l.label).join(", ")) + ")" : "")).join("; ") : (S.audioNote ? esc(S.audioNote) : "none found")) + '</p>'; })() : "")
     + ((x.requirements || []).length ? '<details class="tsreq"><summary>Checklist the New Prompt was written from (' + x.requirements.length + ')</summary>' + li(x.requirements) + '</details>' : "")
-    + (r.merged && (x.merge_notes || []).length ? '<p><b>What the merge changed:</b></p>' + li(x.merge_notes) : "")
+    + (r.revised ? '<details class="tsrev" open><summary>What this revision changed (only the feedback was meant to change anything)</summary>'
+        + '<div class="tsdiff"><b>New Prompt</b><br>' + (r.revised.newP === r.newP ? "<i>unchanged</i>" : tsDiffHTML(r.revised.newP, r.newP)) + '</div>'
+        + (r.merged || r.revised.merged ? '<div class="tsdiff"><b>Merged Prompt</b><br>' + (r.revised.merged === r.merged ? "<i>unchanged</i>" : tsDiffHTML(r.revised.merged, r.merged)) + '</div>' : "") + '</details>' : "")
+    + (r.merged && (x.merge_notes || []).length && !r.revised ? '<p><b>What the merge changed:</b></p>' + li(x.merge_notes) : "")
     + ((r.feedback || []).length ? '<p><b>Your feedback so far:</b><button class="fbclear" type="button" id="tsFbClear">Clear</button></p>' + li(r.feedback)
         + ((x.feedback_applied || []).length ? '<p><b>How it was applied:</b></p>' + li(x.feedback_applied) : "") : "")
     + (r.warn ? '<p class="err">' + esc(r.warn) + '</p>' : "")
@@ -2409,6 +2417,21 @@ function tsInfo(r){
     + (r.meta ? '<div>' + escA(r.meta.model) + " · " + (r.meta.input_tokens || 0).toLocaleString() + " in / " + (r.meta.output_tokens || 0).toLocaleString() + " out ≈ $" + (r.meta.cost_usd || 0).toFixed(3)
         + " · " + Math.round(r.meta.seconds || 0) + "s · " + new Date(r.at).toLocaleString() + ". AI-generated: double-check before using.</div>" : "");
   tsStaleCheck();
+}
+/* word-level comparison of two versions of a prompt: additions highlighted, removals struck through */
+function tsDiffHTML(a, b){
+  const A = String(a || "").split(/(\s+)/), B = String(b || "").split(/(\s+)/), n = A.length, m = B.length;
+  if (n * m > 4e6) return esc(b);
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  let i = 0, j = 0, out = "", del = "", ins = "";
+  const flush = () => { if (del.trim()) out += '<del>' + esc(del) + '</del>'; else out += esc(del); if (ins.trim()) out += '<ins>' + esc(ins) + '</ins>'; else out += esc(ins); del = ins = ""; };
+  while (i < n || j < m){
+    if (i < n && j < m && A[i] === B[j]){ flush(); out += esc(A[i]); i++; j++; }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) ins += B[j++];
+    else del += A[i++];
+  }
+  flush(); return out;
 }
 function tsStaleCheck(){ const e = $("tsStale"), r = tsGet(); if (e && r) e.hidden = !r.merged || $("notesPrompt").value.trim() === (r.orig || ""); }
 ["tsNew", "tsMerged"].forEach(id => $(id).addEventListener("input", () => { const r = tsGet(); if (!r) return; r[id === "tsNew" ? "newP" : "merged"] = $(id).value; tsPut(r); }));
@@ -3037,56 +3060,68 @@ async function tsRun(){
   const task = cur, gold = V().gold, key = tsKey(), orig = $("notesPrompt").value.trim(), multi = $("notesMulti").value.trim();
   const prevRec = tsGet(), fbNew = $("tsFb").hidden ? "" : $("tsFb").value.trim();
   const feedback = ((prevRec && prevRec.feedback) || []).concat(fbNew ? [fbNew] : []);   /* every round of feedback still applies */
+  const revise = !!fbNew && !!(prevRec && prevRec.newP);   /* new feedback on an existing prompt: edit it minimally instead of rewriting */
   tsBusy = true; tsTask = task; $("tsRun").disabled = true; $("tsStop").hidden = false; $("tsPw").hidden = true;
   tsCtl = new AbortController(); const sig = tsCtl.signal, mine = () => cur === task;
   const prog = txt => { if (mine()) tsStat(txt); };
   let warn = "", timer = null;
   try {
-    const fr = await tsFrames(gold.url, sig, prog);
-    const sheets = await tsEncode(fr, prog);
-    let transcript = null, audio = { available: false }, spectro = null;
-    let pcm = null, bytes = null, shots = null, goldFps = 30, edlText = null;
-    try { prog("Reading the golden edit…"); bytes = await tsBytes(gold.url, sig, prog); }
-    catch (e) { if (e.name === "AbortError") throw e; }
-    /* measured shot changes: every cut, and which ones punch in or out on the same footage */
-    if (bytes){
-      try { const s = await tsShots(new Blob([bytes]), sig, prog); shots = s.shots; goldFps = s.fps; if (!shots) warn = "Shot changes couldn't be measured (" + s.note + "), so punch-ins are judged from the frames only."; }
-      catch (e) { if (e.name === "AbortError") throw e; warn = "Shot changes couldn't be measured (" + (e.message || e) + "), so punch-ins are judged from the frames only."; }
-    }
-    try {
-      prog("Reading the audio…");
-      if (!bytes) throw new Error("the file couldn't be read");
-      pcm = await tsAudio(bytes, fr.dur);
+    /* measuring (frames, shot changes, audio, source map) is kept for this session, so a feedback revision goes straight to Claude */
+    const mKey = key + "|" + gold.url + "|" + V().clips.map(c => c.url).join(",") + "|" + (task.edlUpload ? hashText(task.edlUpload) : sc(task.n, "edl"));
+    const measure = async () => {
+      let warn = "";
+      const fr = await tsFrames(gold.url, sig, prog);
+      const sheets = await tsEncode(fr, prog);
+      let transcript = null, audio = { available: false }, spectro = null;
+      let pcm = null, bytes = null, shots = null, goldFps = 30, edlText = null;
+      try { prog("Reading the golden edit…"); bytes = await tsBytes(gold.url, sig, prog); }
+      catch (e) { if (e.name === "AbortError") throw e; }
+      /* measured shot changes: every cut, and which ones punch in or out on the same footage */
+      if (bytes){
+        try { const s = await tsShots(new Blob([bytes]), sig, prog); shots = s.shots; goldFps = s.fps; if (!shots) warn = "Shot changes couldn't be measured (" + s.note + "), so punch-ins are judged from the frames only."; }
+        catch (e) { if (e.name === "AbortError") throw e; warn = "Shot changes couldn't be measured (" + (e.message || e) + "), so punch-ins are judged from the frames only."; }
+      }
+      try {
+        prog("Reading the audio…");
+        if (!bytes) throw new Error("the file couldn't be read");
+        pcm = await tsAudio(bytes, fr.dur);
+        tsCheck(sig);
+        transcript = await tsAsr(pcm, sig, prog);
+      } catch (e) {
+        if (e.name === "AbortError") throw e;
+        warn = (warn ? warn + " " : "") + (pcm ? "The speech model couldn't run (" + (e.message || e) + "), so the voiceover part is a guess from the frames; the music check still used the audio."
+                   : "The audio couldn't be read (" + (e.message || e) + "), so the voiceover and music parts are guesses from the frames alone.");
+      }
       tsCheck(sig);
-      transcript = await tsAsr(pcm, sig, prog);
-    } catch (e) {
-      if (e.name === "AbortError") throw e;
-      warn = (warn ? warn + " " : "") + (pcm ? "The speech model couldn't run (" + (e.message || e) + "), so the voiceover part is a guess from the frames; the music check still used the audio."
-                 : "The audio couldn't be read (" + (e.message || e) + "), so the voiceover and music parts are guesses from the frames alone.");
-    }
-    tsCheck(sig);
-    if (pcm){ const s = await tsSound(pcm, (transcript && transcript.chunks) || []); audio = s.stats; spectro = s.spectro; if (!transcript) audio.noSpeechModel = true; }
-    /* the source map: which source moment each shot uses, its speed, what was left out, and which sound was added */
-    let src = null;
-    try { prog("Reading the EDL…"); edlText = await tsEdlText(task, sig); }
-    catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The EDL couldn't be read (" + (e.message || e) + "), so only measurements were used."; }
-    if (bytes){
-      try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
-      catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The source clips couldn't be compared (" + (e.message || e) + "), so speed, takes, left-out parts and added sounds are not measured."; }
-    }
-    const srcBody = src && { names: src.names, unused: src.unused, audioNote: src.audioNote, muted: src.muted, edl: src.edl || null, edlMissing: !edlText,
-      map: src.map.map(m => ({ g0: +m.g0.toFixed(2), g1: +m.g1.toFixed(2), ok: !!m.ok, clip: m.ok ? src.names[m.ci] : null, s0: m.ok ? +m.s0.toFixed(2) : null, s1: m.ok ? +m.s1.toFixed(2) : null,
-        r: m.ok ? +m.r.toFixed(2) : null, still: !!m.still, punch: m.punch, inherited: !!m.inherited, via: m.via || "", why: m.why || "" })),
-      skipped: src.skipped.map(s => ({ id: s.id, clip: src.names[s.ci], a: +s.a.toFixed(2), b: +s.b.toFixed(2) })),
-      events: src.events.map(e => ({ t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), labels: e.labels })) };
+      if (pcm){ const s = await tsSound(pcm, (transcript && transcript.chunks) || []); audio = s.stats; spectro = s.spectro; if (!transcript) audio.noSpeechModel = true; }
+      /* the source map: which source moment each shot uses, its speed, what was left out, and which sound was added */
+      let src = null;
+      try { prog("Reading the EDL…"); edlText = await tsEdlText(task, sig); }
+      catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The EDL couldn't be read (" + (e.message || e) + "), so only measurements were used."; }
+      if (bytes){
+        try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
+        catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The source clips couldn't be compared (" + (e.message || e) + "), so speed, takes, left-out parts and added sounds are not measured."; }
+      }
+      const srcBody = src && { names: src.names, unused: src.unused, audioNote: src.audioNote, muted: src.muted, edl: src.edl || null, edlMissing: !edlText,
+        map: src.map.map(m => ({ g0: +m.g0.toFixed(2), g1: +m.g1.toFixed(2), ok: !!m.ok, clip: m.ok ? src.names[m.ci] : null, s0: m.ok ? +m.s0.toFixed(2) : null, s1: m.ok ? +m.s1.toFixed(2) : null,
+          r: m.ok ? +m.r.toFixed(2) : null, still: !!m.still, punch: m.punch, inherited: !!m.inherited, via: m.via || "", why: m.why || "" })),
+        skipped: src.skipped.map(s => ({ id: s.id, clip: src.names[s.ci], a: +s.a.toFixed(2), b: +s.b.toFixed(2) })),
+        events: src.events.map(e => ({ t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), labels: e.labels })) };
+      return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [],
+               shotsOut: ((src && src.shots) || shots) && ((src && src.shots) || shots).map(s => ({ t: s.t, kind: s.kind, scale: s.scale })), warn };
+    };
+    let M = tsMeasured.get(mKey);
+    if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); tsMeasured.set(mKey, M); }
+    warn = M.warn;
+    const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut } = M;
     const t0 = Date.now(); prog("Asking Claude… 0s (usually under two minutes)");
     timer = setInterval(() => prog("Asking Claude… " + Math.round((Date.now() - t0) / 1000) + "s (usually under two minutes)"), 1000);
     const kill = setTimeout(() => tsCtl && tsCtl.abort(), 260000);
     let res, data;
     try {
       res = await fetch("/api/synth", { method: "POST", signal: sig, headers: { "content-type": "application/json", "x-check-password": tcPass },
-        body: JSON.stringify({ sheets, spectro, transcript, audio, prompt: orig, multi, feedback, source: srcBody, skipSheets: (src && src.skipSheets) || [], shots: ((src && src.shots) || shots) && ((src && src.shots) || shots).map(s => ({ t: s.t, kind: s.kind, scale: s.scale })),
-          previous: prevRec ? { new_prompt: prevRec.newP || "", merged_prompt: prevRec.merged || "" } : null, video: { duration: fr.dur, width: fr.W, height: fr.H, frames: fr.frames.length } }) });
+        body: JSON.stringify({ sheets, spectro, transcript, audio, prompt: orig, multi, feedback, source: srcBody, skipSheets, shots: shotsOut, mode: revise ? "revise" : "fresh",
+          previous: prevRec ? { new_prompt: prevRec.newP || "", merged_prompt: prevRec.merged || "" } : null, video: { duration: fr.dur, width: fr.W, height: fr.H, frames: fr.n } }) });
       data = await res.json().catch(() => null);
     } finally { clearTimeout(kill); }
     clearInterval(timer); timer = null;
@@ -3094,7 +3129,8 @@ async function tsRun(){
     if (res.status === 404){ if (mine()) tsStat("Retest isn't set up on this site yet: the api/synth.js file is missing from the deployment.", true); return; }
     if (res.status === 413){ if (mine()) tsStat("The golden edit's frames were too large to send in one request.", true); return; }
     if (!res.ok || !data || !data.report){ if (mine()) tsStat((data && data.error) || ("The retest failed (HTTP " + res.status + ")."), true); return; }
-    const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: ((src && src.shots) || shots) && ((src && src.shots) || shots).map(s => ({ t: s.t, kind: s.kind, scale: s.scale })) };
+    const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut,
+      revised: revise ? { newP: prevRec.newP || "", merged: prevRec.merged || "" } : null };
     const a = tsAll(); a[key] = rec; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {}
     if (mine()){ tsLoad(); tsStat(warn ? "Done, with a warning below." : "Done."); }
   } catch (e) {
