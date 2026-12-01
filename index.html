@@ -67,7 +67,8 @@ td.id textarea{color:#d4a72c;font-weight:600}
 .tabs{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 /* tabs grouped: reviewing the task, and the testing tools */
 .tabgrp{display:flex;gap:2px;flex-wrap:wrap;padding:3px;border:1px solid var(--line);border-radius:11px}
-.tabgrp.testing{border-color:#7cc4ff}
+.tabgrp.review{border-color:#1fb5c9}      /* reviewing the task: cyan */
+.tabgrp.testing{border-color:#e0569f}     /* the testing tools: magenta */
 .tabgrp .tab{padding:6px 13px}
 .tabbreak{flex-basis:100%;height:0}
 .tab{all:unset;cursor:pointer;padding:8px 14px;border-radius:8px;font-weight:600;font-size:15px;color:var(--mut)}
@@ -411,7 +412,6 @@ textarea.notes[hidden],.notesview[hidden]{display:none !important}
   .btn.o-green,.btn.o-green:hover{border-color:#2b963f}
   .btn.o-blue,.btn.o-blue:hover{border-color:#004e8d}
   .btn.o-cyan{border-color:#004e8d}
-  .tabgrp.testing{border-color:#004e8d}
   .btn.o-cyan.ready{border-color:#2b963f}
   .sbsnote .megaload{border-color:#004e8d}
   .btn.o-yellow,.btn.o-yellow:hover{border-color:#93721e}
@@ -617,15 +617,15 @@ td.id{width:64px}
         <textarea id="testPrompt" class="notes pnotes" spellcheck="false" placeholder="The task's prompt (column C) appears here"></textarea>
       </div>
       <div class="tsrow">
-        <button class="btn o-cyan" id="tsRun">Retest</button>
+        <button class="btn o-cyan" id="tsRun">Build Prompt</button>
         <button class="btn" id="tsStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)"><span class="lbl">Upload EDL</span><input id="tsEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
         <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
-        <button class="btn tsaddp" id="tsAddPrompt" type="button" hidden title="Paste the task's original prompt, so Retest also writes a Merged Prompt">Add original prompt</button>
+        <button class="btn tsaddp" id="tsAddPrompt" type="button" hidden title="Paste the task's original prompt, so the prompt build also writes a Merged Prompt">Add original prompt</button>
         <span class="tsstat" id="tsStat" aria-live="polite">Writes a new prompt from the golden edit, and merges it with the original prompt when there is one.</span>
-        <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next Retest, e.g. the second caption is wrong" aria-label="Feedback for the next Retest">
+        <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next rebuild, e.g. the second caption is wrong" aria-label="Feedback for the next rebuild">
       </div>
-      <form id="tsPw" class="tcpw tspw" hidden><label for="tsPwIn">Check password</label><input id="tsPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Retest</button></form>
+      <form id="tsPw" class="tcpw tspw" hidden><label for="tsPwIn">Check password</label><input id="tsPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit" id="tsPwGo">Build Prompt</button></form>
       <div id="tsOut" hidden>
         <div class="pbox">
           <div class="pbar"><label for="tsNew">New Prompt</label><span class="nact"><span class="tip" id="tsNewTip" aria-live="polite"></span><button class="btn" id="tsNewCopy">Copy</button></span></div>
@@ -2454,15 +2454,16 @@ let tsPromptShown = false;
 function tsPromptVis(){
   const fromCsv = !!(cur && !cur.manual && sc(cur.n, "prompt").trim()), typed = !!$("testPrompt").value.trim();
   const show = fromCsv || typed || tsPromptShown;
-  $("tsPromptBox").hidden = !show; $("tsAddPrompt").hidden = show;
+  $("tsPromptBox").hidden = !show; $("tsAddPrompt").hidden = true;            /* "Add original prompt" is switched off for now */
 }
 $("tsAddPrompt").addEventListener("click", () => { tsPromptShown = true; tsPromptVis(); $("testPrompt").focus(); });
 function tsLoad(){
   tsSyncIn(); tsEdlBtn(); tsPromptShown = false; tsPromptVis();
+  { const label = tsGet() ? "Rebuild Prompt" : "Build Prompt"; $("tsRun").textContent = label; $("tsPwGo").textContent = label; }   /* Build Prompt the first time, Rebuild Prompt after */
   const r = tsGet();
   $("tsPw").hidden = true;
   $("tsFb").hidden = !r; $("tsFb").value = (r && r.draft) || "";
-  if (!tsBusy) tsStat(!r ? TS_IDLE : r.session !== TS_SESSION ? "Saved from an earlier visit. Retest will measure the golden edit again and write a fresh prompt, still applying your saved feedback." : "");
+  if (!tsBusy) tsStat(!r ? TS_IDLE : r.session !== TS_SESSION ? "Saved from an earlier visit. Rebuild Prompt will measure the golden edit again and write a fresh prompt, still applying your saved feedback." : "");
   else if (tsTask !== cur) tsStat("A retest is still running for task " + (tsTask ? tLabel(tsTask) : "") + ". Its prompts will be saved there.");
   if (!r){ $("tsOut").hidden = true; return; }
   $("tsOut").hidden = false;
@@ -2495,7 +2496,7 @@ function tsInfo(r){
     + ((r.feedback || []).length ? '<p><b>Your feedback so far:</b><button class="fbclear" type="button" id="tsFbClear">Clear</button></p>' + li(r.feedback)
         + ((x.feedback_applied || []).length ? '<p><b>How it was applied:</b></p>' + li(x.feedback_applied) : "") : "")
     + (r.warn ? '<p class="err">' + esc(r.warn) + '</p>' : "")
-    + '<p class="stale" id="tsStale" hidden>The prompt above changed since this retest, so the Merged Prompt may be out of date. Press Retest to merge again.</p>'
+    + '<p class="stale" id="tsStale" hidden>The prompt above changed since this retest, so the Merged Prompt may be out of date. Press Rebuild Prompt to merge again.</p>'
     + (r.meta ? '<div>' + escA(r.meta.model) + " · " + (r.meta.input_tokens || 0).toLocaleString() + " in / " + (r.meta.output_tokens || 0).toLocaleString() + " out ≈ $" + (r.meta.cost_usd || 0).toFixed(3)
         + " · " + Math.round(r.meta.seconds || 0) + "s · " + new Date(r.at).toLocaleString() + ". AI-generated: double-check before using.</div>" : "");
   tsStaleCheck();
@@ -3392,7 +3393,7 @@ async function tsSourceMap(ctx){
     edlRows.filter(edlOk).forEach(e => { if (e.r0 > 0.05 && !shotList.some(s => Math.abs(s.t - e.r0) < 0.15)) shotList.push({ t: +e.r0.toFixed(2), kind: "cut", scale: 1, fromEdl: true }); });
     shotList.sort((a, b) => a.t - b.t);
     try { const k = await tsEdlKinds(shotList, edlRows, gold.url, ctx.fps || 30, sig, prog);
-      if (k && k.failed){ grabFailed = true; warn.push(k.failed + " of the " + (listFrom === "xml" ? "XML" : "EDL") + "'s edit points couldn't be grabbed from the golden edit in time, so " + (k.failed === 1 ? "that cut keeps" : "those cuts keep") + " the type the " + (listFrom === "xml" ? "XML" : "EDL") + " gives " + (k.failed === 1 ? "it" : "them") + " (the browser was busy, often from very large source clips; running Retest again retries it, and closing other tabs helps)"); } }
+      if (k && k.failed){ grabFailed = true; warn.push(k.failed + " of the " + (listFrom === "xml" ? "XML" : "EDL") + "'s edit points couldn't be grabbed from the golden edit in time, so " + (k.failed === 1 ? "that cut keeps" : "those cuts keep") + " the type the " + (listFrom === "xml" ? "XML" : "EDL") + " gives " + (k.failed === 1 ? "it" : "them") + " (the browser was busy, often from very large source clips; rebuilding the prompt retries it, and closing other tabs helps)"); } }
     catch (e) { if (e.name === "AbortError") throw e; warn.push("the " + (listFrom === "xml" ? "XML" : "EDL") + "'s cut types couldn't be checked (" + (e.message || e) + ")"); }
   }
   const cutT = shotList.map(s => s.t), bounds = [0, ...cutT, G.dur], kindAt = {}; shotList.forEach(s => { kindAt[s.t] = s; });
@@ -3545,10 +3546,10 @@ async function tsSourceMap(ctx){
 /* --- the Retest button --- */
 function tsStart(){
   if (tsBusy) return;
-  if (location.protocol === "file:"){ tsStat("Retest only works on your Vercel site, not when index.html is opened from your computer.", true); return; }
+  if (location.protocol === "file:"){ tsStat("Building a prompt only works on your Vercel site, not when index.html is opened from your computer.", true); return; }
   if (!cur){ tsStat("Pick a task first (or Manual, for files you upload yourself).", true); return; }
   if (!V().gold){ tsStat("This task has no golden edit yet. Load the videos from MEGA, or upload the golden edit.", true); return; }
-  if (!V().clips.length){ tsStat("This task has no source clips yet. Retest compares the golden edit with them, so load the videos from MEGA or upload the source clips first.", true); return; }
+  if (!V().clips.length){ tsStat("This task has no source clips yet. Building the prompt compares the golden edit with them, so load the videos from MEGA or upload the source clips first.", true); return; }
   if (!tcPass){ $("tsPw").hidden = false; tsStat("Enter the check password (the same one Test Against Rubric uses)."); $("tsPwIn").focus(); return; }
   tsRun();
 }
@@ -3636,7 +3637,7 @@ async function tsRun(){
     } finally { clearTimeout(kill); }
     clearInterval(timer); timer = null;
     if (res.status === 401){ tcPass = ""; if (mine()){ $("tsPw").hidden = false; $("tsPwIn").value = ""; tsStat("Wrong password. Try again.", true); } return; }
-    if (res.status === 404){ if (mine()) tsStat("Retest isn't set up on this site yet: the api/synth.js file is missing from the deployment.", true); return; }
+    if (res.status === 404){ if (mine()) tsStat("Prompt building isn't set up on this site yet: the api/synth.js file is missing from the deployment.", true); return; }
     if (res.status === 413){ if (mine()) tsStat("The golden edit's frames were too large to send in one request.", true); return; }
     if (!res.ok || !data || !data.report){ if (mine()) tsStat((data && data.error) || ("The retest failed (HTTP " + res.status + ")."), true); return; }
     const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut, zooms, session: TS_SESSION,
@@ -3679,7 +3680,7 @@ async function tsEditUpload(e, want){
     if (r.edl){ t.edlUpload = r.edl.text; msg.push("EDL (" + r.edl.name + ", " + tsParseEDL(r.edl.text, 30).events.length + " edit lines)"); }
     if (cur !== t) return;
     if (!msg.length) tsStat((r.zipped ? "No EDL or XML timeline found in that zip (" + r.count + " file" + (r.count === 1 ? "" : "s") + " inside)." : want === "xml" ? "That file doesn't look like an editor's XML timeline." : "That file doesn't look like an EDL (no edits found)."), true);
-    else tsStat(msg.join(" and ") + " loaded for this task" + (r.zipped ? " from the zip" : "") + ". The next Retest checks " + (msg.length > 1 ? "them" : "it") + " against the golden edit and uses what it confirms."
+    else tsStat(msg.join(" and ") + " loaded for this task" + (r.zipped ? " from the zip" : "") + ". The next prompt build checks " + (msg.length > 1 ? "them" : "it") + " against the golden edit and uses what it confirms."
       + (want === "xml" && !r.xml ? " (No XML was in it.)" : want === "edl" && !r.edl ? " (No EDL was in it.)" : ""));
   } catch (err) { if (cur === t) tsStat("That file couldn't be read (" + (err.message || err) + ").", true); }
   tsEdlBtn();
