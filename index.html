@@ -854,7 +854,7 @@ function load(text, name){
   const ix = {}; Object.keys(COL).forEach(k => { ix[k] = low.indexOf(COL[k]); });
   const missing = NEEDED.filter(k => ix[k] < 0).map(k => COL[k]);
   if (missing.length) return note("This doesn't look like a task sheet: missing column(s) " + missing.join(", ") + ".");
-  saveTexts();
+  saveTexts(); textOwner = null;                                                /* the old sheet's boxes belong to nothing from here on */
   if (cur) hideVids(cur);
   const oldVids = {}; tasks.forEach(t => { oldVids[t.key] = t; });
   saveNow(); saveKey = null;
@@ -936,12 +936,15 @@ function updNav(){
 }
 
 /* ---------- switching tasks ---------- */
+/* the text boxes are saved back to the task they were loaded from, never to whichever task happens to be current
+   (while a new CSV loads there is briefly no task, and that used to copy the old task's prompt into Manual) */
+let textOwner = NOTASK;
 function saveTexts(){
-  const t = cur || NOTASK;
+  const t = textOwner; if (!t) return;
   Object.keys(TEXTS).forEach(k => { t.text[k] = $(TEXTS[k]).value; });
 }
 function loadTexts(){
-  const t = cur || NOTASK;
+  const t = cur || NOTASK; textOwner = t;
   Object.keys(TEXTS).forEach(k => { $(TEXTS[k]).value = t.text[k] || ""; });
   if (typeof renderNoteViews === "function") renderNoteViews();
 }
