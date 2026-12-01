@@ -216,7 +216,10 @@ td.c-view{display:none}
 .csfoot{font-size:12px;color:var(--mut);margin-top:4px}
 .csre{margin-left:auto;padding:3px 10px !important;font-size:12px !important;min-height:0 !important;height:auto !important}
 .tab[hidden]{display:none !important}
-#megaBtn[hidden]{display:none !important}
+#megaBtn[hidden],#manReset[hidden]{display:none !important}
+.btn.manreset{background:var(--fail);border-color:#b23a3b;color:#fff;font-size:13px;padding:5px 12px}
+.empty .emptyact{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px}
+.empty .emptyact .btn{font-size:14px}
 /* the Manual task stands apart from the sheet's tasks: purple outline on the Task box, purple entry in the menu */
 #taskSel.manual{border-color:#a07ad6;box-shadow:0 0 0 1px #a07ad6;color:#d9c8f5}
 #taskSel option[value="__manual__"]{color:#c5a8f0;font-weight:600}
@@ -528,6 +531,7 @@ td.id{width:64px}
   <span class="tmeta" id="tpos"></span>
   <label>Search <input id="taskSearch" type="search" placeholder="Task ID or category" autocomplete="off" spellcheck="false" aria-label="Search tasks"></label>
   <span class="tmeta" id="tfound"></span>
+  <button class="btn manreset" id="manReset" type="button" hidden title="Clear everything in the Manual task (videos, prompt, notes, EDL / XML, retest results) to start a new one">Reset</button>
   <span class="tmeta" id="tmeta" hidden></span>
   <span class="tmeta saveind" id="saveInd" aria-live="polite"></span>
   <div class="tright">
@@ -950,6 +954,20 @@ function selectTask(t){
   Object.values(slots).forEach(el => { if (el !== slots.rubric) el.scrollTop = 0; });
   if (curTab === "rubric") window.scrollTo(0, 0);
 }
+/* Reset (Manual only): clear the Manual task as if starting a new one */
+$("manReset").addEventListener("click", () => {
+  if (!cur || !cur.manual) return;
+  saveTexts();
+  const v = MANUAL.vids, has = v.clips.length || v.gold || v.gen || Object.values(MANUAL.text).some(x => (x || "").trim()) || MANUAL.edlUpload || MANUAL.xmlUpload || MANUAL.tsRec;
+  if (has && !confirm("Clear the Manual task? Its videos, prompt, notes, EDL / XML and retest results will be removed.")) return;
+  if (tsBusy && tsTask === MANUAL && tsCtl) tsCtl.abort();
+  stopHold(); clearVids(MANUAL);
+  MANUAL.text = {}; MANUAL.rows = []; MANUAL.undo = []; MANUAL.extra = { I: [], E: [] };
+  delete MANUAL.edlUpload; delete MANUAL.xmlUpload; delete MANUAL.tsRec;
+  for (const k of [...tsMeasured.keys()]) if (k.startsWith(MANUAL.key + "|")) tsMeasured.delete(k);
+  loadTexts(); showVids(MANUAL); placeVids(); draw(); updUndo(); tsLoad(); setMegaBtn();
+  tsStat("Manual cleared. Upload the golden edit, source clips and prompt for the next task.");
+});
 $("taskSel").addEventListener("change", () => selectTask($("taskSel").value === MANUAL.key ? MANUAL : tasks.find(t => t.key === $("taskSel").value) || MANUAL));
 $("prevT").addEventListener("click", () => { const l = sortedTasks(), i = l.indexOf(cur); if (i > 0) selectTask(l[i - 1]); });
 $("nextT").addEventListener("click", () => { const l = sortedTasks(), i = l.indexOf(cur); if (i >= 0 && i < l.length - 1) selectTask(l[i + 1]); });
@@ -2032,9 +2050,25 @@ function megaDownload(file, onProgress){
 
 $("megaBtn").addEventListener("click", () => megaLoad());
 const MEGA_LABEL = { idle: "Load videos from MEGA", loading: "Loading Videos...", ready: "Task Videos Ready" };
+/* the empty golden edit / generated areas offer the upload (and the MEGA load, when the sheet links one) right there */
+function emptyBtns(){
+  const st = (cur && cur.mega) || "idle";
+  [["testGoldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."], ["goldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."],
+   ["genEmpty", "gen", "upGen", "Upload Generated", "No generated video for this task yet."]].forEach(([id, k, up, label, line]) => {
+    const el = $(id); if (!el) return;
+    const mega = cur && !cur.manual && st !== "ready" && parseMegaLink(sc(cur.n, k));
+    el.innerHTML = esc(line) + '<div class="emptyact">' + (mega ? '<button class="btn o-cyan megaload" type="button"' + (st !== "idle" ? " disabled" : "") + '>' + esc(MEGA_LABEL[st]) + '</button>' : "")
+      + '<button class="btn o-green emptyup" type="button" data-up="' + up + '">' + esc(label) + '</button></div>';
+  });
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest(".empty .emptyup, .empty .megaload"); if (!b || b.disabled) return;
+  if (b.classList.contains("emptyup")) $(b.dataset.up).click(); else megaLoad();
+});
 function setMegaBtn(){
   const st = (cur && cur.mega) || "idle", b = $("megaBtn");
-  b.textContent = MEGA_LABEL[st]; b.disabled = st !== "idle" || !!(cur && cur.manual); b.hidden = !!(cur && cur.manual);   /* Manual has no MEGA links */ b.classList.toggle("ready", st === "ready");
+  b.textContent = MEGA_LABEL[st]; b.disabled = st !== "idle" || !!(cur && cur.manual); b.hidden = !!(cur && cur.manual);   /* Manual has no MEGA links */
+  $("manReset").hidden = !(cur && cur.manual); emptyBtns(); b.classList.toggle("ready", st === "ready");
   b.title = st === "ready" ? "This task's videos are loaded" : st === "loading" ? "Loading this task's videos from MEGA" : "Load this task's videos from the MEGA links in the sheet";
   /* the same button inside empty Side by Side halves */
   document.querySelectorAll(".sbsnote .megaload").forEach(x => { x.textContent = MEGA_LABEL[st]; x.disabled = st !== "idle"; });
@@ -2999,7 +3033,8 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
 }
 /* check each EDL edit against the golden edit: are the frames the EDL predicts the frames that are there? */
 function tsEdlCheck(edl, G, srcs, clips){
-  const byName = n => { const k = stem(n || "").toLowerCase(); return clips.findIndex(c => stem(c.name).toLowerCase() === k); };
+  const norm = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");   /* "Clip 4.mp4", "Clip_4.mp4" and "clip-4.MOV" are the same clip */
+  const byName = n => { const k = norm(n); return clips.findIndex(c => norm(c.name) === k); };
   const out = [];
   for (const e of edl.events.filter(x => x.video)){
     const ci = byName(e.clip), S = ci >= 0 ? srcs[ci] : null;
@@ -3322,9 +3357,49 @@ async function tsSourceMap(ctx){
       if (events.some(e => e.labels === null)) warn.push("the sound-recognition model couldn't run, so added sounds are listed without a description");
     }
   }
+  /* speech in slowed-down or sped-up shots: the speech model mishears stretched or squeezed voices, so those words are
+     transcribed from the raw source clip at normal speed and mapped back onto the edit's timeline. Only where the edit's
+     sound really is that source's sound (its loudness pattern matches the source's at the edit's speed), so a voiceover
+     laid over slowed footage is never replaced. */
+  const rawSpeech = [];
+  if (pcm && ctx.rawSpeech !== false){
+    const GB = tsBands(pcm), dec = {};
+    const groups = [];
+    for (const m of map){
+      if (!m.ok || m.still || !(m.r >= 0.3 && m.r <= 3) || Math.abs(m.r - 1) < 0.12 || m.g1 - m.g0 < 0.4) continue;
+      const g = groups[groups.length - 1];
+      if (g && g.ci === m.ci && Math.abs(g.r - m.r) < 0.02 && Math.abs(g.g1 - m.g0) < 0.05) g.rows.push(m), g.g1 = m.g1; else groups.push({ ci: m.ci, r: m.r, g0: m.g0, g1: m.g1, rows: [m] });
+    }
+    for (const g of groups){
+      tsCheck(sig);
+      if (!(g.ci in dec)){ dec[g.ci] = null; const b = bytesOf[g.ci]; if (b){ try { const p16 = await tsDecode16k(b, srcs[g.ci].dur + 1); dec[g.ci] = { pcm: p16, B: tsBands(p16) }; } catch (_) {} } }
+      const S = dec[g.ci]; if (!S) continue;
+      /* does the edit's sound follow the source's sound, stretched by the edit's speed? */
+      const gv = [], sv = [];
+      for (const m of g.rows) for (let f = Math.ceil(m.g0 * 20); f < Math.floor(m.g1 * 20) && f < GB.n; f++){ const s = Math.round((m.s0 + (f / 20 - m.g0) * m.r) * 20); if (s < 0 || s >= S.B.n) continue; gv.push(GB.v[f * 7 + 6]); sv.push(S.B.v[s * 7 + 6]); }
+      if (gv.length < 8) continue;
+      const mean = a => a.reduce((x, y) => x + y, 0) / a.length, mg = mean(gv), ms = mean(sv);
+      let num = 0, dg = 0, ds = 0; for (let i = 0; i < gv.length; i++){ const a = gv[i] - mg, b = sv[i] - ms; num += a * b; dg += a * a; ds += b * b; }
+      const corr = dg && ds ? num / Math.sqrt(dg * ds) : 0;
+      if (corr < 0.5 || ms < -50) continue;                                          /* a different sound (voiceover, music), or no sound in the source */
+      prog("Matching to source clips: transcribing a " + (g.r < 1 ? "slowed-down" : "sped-up") + " part at normal speed…");
+      const words = [];
+      for (const m of g.rows){
+        const a = Math.max(0, Math.min(m.s0, m.s1) - 0.25), b = Math.max(m.s0, m.s1) + 0.25;
+        const slice = S.pcm.subarray(Math.floor(a * 16000), Math.min(S.pcm.length, Math.ceil(b * 16000)));
+        if (slice.length < 8000) continue;
+        let tr = null; try { tr = tsPhrases(await tsAsr(slice, sig, prog)); } catch (e) { if (e.name === "AbortError") throw e; }
+        ((tr && tr.chunks) || []).forEach(c => {
+          const t0 = m.g0 + (a + c.start - m.s0) / m.r, t1 = m.g0 + (a + (c.end != null ? c.end : c.start) - m.s0) / m.r;
+          if (t1 > m.g0 - 0.1 && t0 < m.g1 + 0.1 && String(c.text || "").trim()) words.push({ start: +Math.max(m.g0, t0).toFixed(2), end: +Math.min(m.g1, Math.max(t0, t1)).toFixed(2), text: String(c.text).trim(), raw: true });
+        });
+      }
+      rawSpeech.push({ g0: g.g0, g1: g.g1, r: g.r, corr: +corr.toFixed(2), chunks: words });
+    }
+  }
   const edlSum = edlRows && edlRows.map(r => ({ r0: +r.r0.toFixed(2), r1: +r.r1.toFixed(2), clip: r.clip, s0: +r.s0.toFixed(2), s1: +r.s1.toFixed(2), speed: +r.speed.toFixed(3),
     muted: !!(edlRows.audio || []).find(a => Math.abs(a.r0 - r.r0) < 0.05 && a.muted), trans: r.trans, transDur: r.transDur, status: r.status, why: r.why, scale: r.fromXml ? [+(r.sc0 || 100).toFixed(1), +(r.sc1 || 100).toFixed(1)] : null }));
-  return { map, shots: shotList, skipped: shown, skipSheets, unused, events, muted: ctx.muted || [], audioNote, warn, edl: edlSum, listFrom, xmlZooms,
+  return { map, shots: shotList, skipped: shown, skipSheets, unused, events, muted: ctx.muted || [], audioNote, warn, edl: edlSum, listFrom, xmlZooms, rawSpeech,
            names: clips.map(c => clipLabel(stem(c.name))) };
 }
 
@@ -3386,6 +3461,12 @@ async function tsRun(){
       if (bytes){
         try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, xmlText, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
         catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The source clips couldn't be compared (" + (e.message || e) + "), so speed, takes, left-out parts and added sounds are not measured."; }
+      }
+      /* replace what the speech model heard in speed-changed parts with the raw-speed transcription */
+      if (src && src.rawSpeech && src.rawSpeech.length && transcript && Array.isArray(transcript.chunks)){
+        const inRaw = c => src.rawSpeech.some(R => { const mid = ((c.start || 0) + (c.end != null ? c.end : c.start || 0)) / 2; return mid >= R.g0 && mid < R.g1; });
+        const chunks = transcript.chunks.filter(c => !inRaw(c)).concat(...src.rawSpeech.map(R => R.chunks)).sort((a, b) => a.start - b.start);
+        transcript = { ...transcript, chunks, text: chunks.map(c => c.text).join(" "), rawParts: src.rawSpeech.map(R => [R.g0, R.g1, R.r]) };
       }
       const srcBody = src && { names: src.names, unused: src.unused, audioNote: src.audioNote, muted: src.muted, edl: src.edl || null, edlMissing: !edlText && !xmlText, listFrom: src.listFrom || "",
         map: src.map.map(m => ({ g0: +m.g0.toFixed(2), g1: +m.g1.toFixed(2), ok: !!m.ok, clip: m.ok ? src.names[m.ci] : null, s0: m.ok ? +m.s0.toFixed(2) : null, s1: m.ok ? +m.s1.toFixed(2) : null,
