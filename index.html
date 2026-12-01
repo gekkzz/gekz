@@ -596,8 +596,8 @@ td.id{width:64px}
       <div class="tsrow">
         <button class="btn o-cyan" id="tsRun">Retest</button>
         <button class="btn" id="tsStop" hidden>Stop</button>
-        <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)"><span class="lbl">Upload EDL</span><input id="tsEdlIn" type="file" accept=".edl,.txt" hidden></label>
-        <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt" hidden></label>
+        <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)"><span class="lbl">Upload EDL</span><input id="tsEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
+        <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
         <span class="tsstat" id="tsStat" aria-live="polite">Writes a new prompt from the golden edit, then merges it with the prompt above.</span>
         <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next Retest, e.g. the second caption is wrong" aria-label="Feedback for the next Retest">
       </div>
@@ -2885,6 +2885,37 @@ function tsParseXML(text){
     if (t1 - t0 >= 0.3) zooms.push({ t0: +t0.toFixed(2), t1: +t1.toFixed(2), scale: +(e.sc1 / e.sc0).toFixed(2), kind: e.sc1 > e.sc0 ? "push_in" : "pull_out", vs: "xml" }); } });
   return { events: out, zooms, fps, title: txt(seq, "name") };
 }
+/* EDL / XML files often arrive zipped. A small zip reader using the browser's built-in deflate decoder (no library):
+   returns the text files inside, skipping folders and macOS "__MACOSX" extras. */
+const tsIsZip = u8 => u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 3 && u8[3] === 4;
+async function tsUnzip(buf){
+  const u8 = new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), out = [];
+  let e = -1; for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50){ e = i; break; }
+  if (e < 0) throw new Error("the zip file couldn't be read");
+  let p = dv.getUint32(e + 16, true); const n = dv.getUint16(e + 10, true);
+  for (let k = 0; k < n && dv.getUint32(p, true) === 0x02014b50; k++){
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl)); p += 46 + nl + xl + cl;
+    if (/\/$/.test(name) || /(^|\/)__MACOSX\//.test(name) || /(^|\/)\._/.test(name)) continue;
+    const start = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true), data = u8.subarray(start, start + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    else continue;
+    out.push({ name: name.split("/").pop(), text: new TextDecoder().decode(bytes) });
+  }
+  return out;
+}
+/* the EDL and XML found in a file (zipped or not): an XML is recognised by its edits, an EDL by its edit lines */
+async function tsEditFiles(buf, name){
+  const u8 = new Uint8Array(buf), list = tsIsZip(u8) ? await tsUnzip(buf) : [{ name: name || "", text: new TextDecoder().decode(u8) }];
+  let edl = null, xml = null;
+  for (const f of list){
+    if (!xml && (/\.(xml|fcpxml)$/i.test(f.name) || /^\s*<\?xml|<xmeml/i.test(f.text.slice(0, 400)))){ if (tsParseXML(f.text).events.length) xml = f; continue; }
+    if (!edl && tsParseEDL(f.text, 30).events.length) edl = f;
+  }
+  return { edl, xml, zipped: tsIsZip(u8), count: list.length };
+}
 async function tsXmlText(t, sig){
   if (window.RR_XML) return window.RR_XML;                                      /* test hook */
   if (t.xmlUpload) return t.xmlUpload;
@@ -2892,7 +2923,8 @@ async function tsXmlText(t, sig){
   if (!(await canStream())) throw new Error("this browser can't read MEGA files directly");
   const node = await megaNode(url), link = parseMegaLink(url);
   const u = "/mega-stream/" + [link.root, link.key, megaHandle(node), node.name].map(encodeURIComponent).join("/");
-  return new TextDecoder().decode(await tsBytes(u, sig, () => {}));
+  const f = await tsEditFiles(await tsBytes(u, sig, () => {}), node.name);
+  return f.xml ? f.xml.text : null;
 }
 async function tsEdlText(t, sig){
   if (window.RR_EDL) return window.RR_EDL;                                      /* test hook */
@@ -2901,7 +2933,8 @@ async function tsEdlText(t, sig){
   if (!(await canStream())) throw new Error("this browser can't read MEGA files directly");
   const node = await megaNode(url), link = parseMegaLink(url);
   const u = "/mega-stream/" + [link.root, link.key, megaHandle(node), node.name].map(encodeURIComponent).join("/");
-  return new TextDecoder().decode(await tsBytes(u, sig, () => {}));
+  const buf = await tsBytes(u, sig, () => {}), f = await tsEditFiles(buf, node.name);
+  return f.edl ? f.edl.text : (tsIsZip(new Uint8Array(buf)) ? null : new TextDecoder().decode(buf));
 }
 /* EDL hints for each cut's type. The EDL can't see zooms, but it knows whether the two sides of a cut come from the same
    clip and whether the source continues (same moment) or skips ahead or back. Combined with the frame measurement:
@@ -3405,23 +3438,25 @@ function tsEdlBtn(){
   b.title = up ? "EDL uploaded for this task. Click to replace it." : link ? "EDL found in the sheet's golden_edit_edl column (MEGA). Click to use a different file instead."
     : "No EDL for this task: the sheet's golden_edit_edl column is empty. Click to upload one.";
 }
-$("tsXmlIn").addEventListener("change", e => {
+/* Upload EDL / Upload XML: plain files or zips. A zip holding both loads both, whichever button was used. */
+async function tsEditUpload(e, want){
   const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f || !cur) return;
-  const rd = new FileReader();
-  rd.onload = () => { const t = String(rd.result || ""), x = tsParseXML(t);
-    if (x.events.length){ cur.xmlUpload = t; const pn = x.events.filter((ev, i) => i && Math.abs(Math.log((ev.sc0 || 100) / (x.events[i - 1].sc1 || 100))) >= Math.log(1.05)).length;
-      tsStat("XML loaded for this task (" + f.name + ": " + x.events.length + " edits, " + pn + " punch-in/out" + (pn === 1 ? "" : "s") + ", " + x.zooms.length + " slow zoom" + (x.zooms.length === 1 ? "" : "s") + "). The next Retest checks it against the golden edit and uses what it confirms."); }
-    else tsStat("That file doesn't look like an editor's XML timeline (" + (x.error || "no footage edits found") + ").", true);
-    tsEdlBtn(); };
-  rd.readAsText(f);
-});
-$("tsEdlIn").addEventListener("change", e => {
-  const f = e.target.files[0]; e.target.value = ""; if (!f || !cur) return;
-  const rd = new FileReader();
-  rd.onload = () => { cur.edlUpload = String(rd.result || ""); const n = tsParseEDL(cur.edlUpload, 30).events.length;
-    tsStat(n ? "EDL loaded for this task (" + f.name + ", " + n + " edit lines). The next Retest checks it against the golden edit and uses what it confirms." : "That file doesn't look like an EDL (no edits found).", !n); if (!n) delete cur.edlUpload; tsEdlBtn(); };
-  rd.readAsText(f);
-});
+  const t = cur;
+  try {
+    const r = await tsEditFiles(await f.arrayBuffer(), f.name), msg = [];
+    if (r.xml){ t.xmlUpload = r.xml.text; const x = tsParseXML(r.xml.text);
+      const pn = x.events.filter((ev, i) => i && ev.clip === x.events[i - 1].clip && Math.abs(Math.log((ev.sc0 || 100) / (x.events[i - 1].sc1 || 100))) >= Math.log(1.05)).length;
+      msg.push("XML (" + r.xml.name + ": " + x.events.length + " edits, " + pn + " punch-in/out" + (pn === 1 ? "" : "s") + ", " + x.zooms.length + " slow zoom" + (x.zooms.length === 1 ? "" : "s") + ")"); }
+    if (r.edl){ t.edlUpload = r.edl.text; msg.push("EDL (" + r.edl.name + ", " + tsParseEDL(r.edl.text, 30).events.length + " edit lines)"); }
+    if (cur !== t) return;
+    if (!msg.length) tsStat((r.zipped ? "No EDL or XML timeline found in that zip (" + r.count + " file" + (r.count === 1 ? "" : "s") + " inside)." : want === "xml" ? "That file doesn't look like an editor's XML timeline." : "That file doesn't look like an EDL (no edits found)."), true);
+    else tsStat(msg.join(" and ") + " loaded for this task" + (r.zipped ? " from the zip" : "") + ". The next Retest checks " + (msg.length > 1 ? "them" : "it") + " against the golden edit and uses what it confirms."
+      + (want === "xml" && !r.xml ? " (No XML was in it.)" : want === "edl" && !r.edl ? " (No EDL was in it.)" : ""));
+  } catch (err) { if (cur === t) tsStat("That file couldn't be read (" + (err.message || err) + ").", true); }
+  tsEdlBtn();
+}
+$("tsXmlIn").addEventListener("change", e => tsEditUpload(e, "xml"));
+$("tsEdlIn").addEventListener("change", e => tsEditUpload(e, "edl"));
 /* the feedback line: Enter runs Retest; an unsent draft is kept per task */
 $("tsFb").addEventListener("keydown", e => { if (e.key === "Enter"){ e.preventDefault(); tsStart(); } });
 $("tsFb").addEventListener("input", () => { const r = tsGet(); if (r){ r.draft = $("tsFb").value; tsPut(r); } });
