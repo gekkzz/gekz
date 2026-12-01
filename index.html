@@ -231,6 +231,8 @@ td.c-view{display:none}
 .tsrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tsstat{font-size:13px;color:var(--mut);line-height:1.4}
 .tsedl{font-size:13px;padding:5px 12px}
+.tsedl.has{background:var(--pass);border-color:#4f9a3c;color:#fff}
+.tsedl.none{background:var(--fail);border-color:#b23a3b;color:#fff}
 .tsfb{flex:1 1 260px;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg);font:inherit;font-size:14px}
 .tsfb:focus{outline:none;border-color:var(--liveblue)}
 .tsinfo .fbclear{all:unset;cursor:pointer;color:var(--mut);text-decoration:underline;margin-left:6px}
@@ -2381,7 +2383,7 @@ $("testPrompt").addEventListener("input", () => { $("notesPrompt").value = $("te
 $("notesPrompt").addEventListener("input", () => { if (curTab !== "test") tsSyncIn(); });
 
 function tsLoad(){
-  tsSyncIn();
+  tsSyncIn(); tsEdlBtn();
   const r = tsGet();
   $("tsPw").hidden = true;
   $("tsFb").hidden = !r; $("tsFb").value = (r && r.draft) || "";
@@ -2716,7 +2718,24 @@ function tsPairZoom(ca, cb){
   const zin = fit(A1, B1, A2, B2), zout = fit(B1, A1, B2, A2), z = zin.e <= zout.e ? zin : zout;
   return { same, e: z.e, s: zin.e <= zout.e ? z.s : 1 / z.s };
 }
-async function tsShotZooms(url, cuts, dur, sig, prog){
+/* frames of the source clips at the moments the source map says a golden-edit time comes from, cropped to the edit's
+   shape: used to tell a zoom added in the edit from camera movement already in the footage */
+function tsSrcFrames(map, clips, sig){
+  const vids = {};
+  const get = async (t, W, H) => {
+    const row = (map || []).find(m => m.ok && !m.still && t >= m.g0 && t < m.g1);   /* punched-in shots too: their fixed magnification cancels out */ if (!row || !clips[row.ci]) return null;
+    const st = row.s0 + (t - row.g0) * (row.s1 - row.s0) / Math.max(1e-6, row.g1 - row.g0);
+    let v = vids[row.ci];
+    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = clips[row.ci].url; await tsWait(v, "loadedmetadata", 60000, sig); vids[row.ci] = v; }
+    v.currentTime = Math.max(0, Math.min(v.duration - 0.05, st)); await tsWait(v, "seeked", 30000, sig);
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const ar = W / H, vw = v.videoWidth, vh = v.videoHeight; let sw = vw, sh = vw / ar; if (sh > vh){ sh = vh; sw = vh * ar; }
+    c.getContext("2d").drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H); return c;
+  };
+  get.close = () => Object.values(vids).forEach(v => { v.removeAttribute("src"); v.load(); });
+  return get;
+}
+async function tsShotZooms(url, cuts, dur, sig, prog, srcAt){
   const bounds = [0, ...cuts.map(c => c.t), dur], shots = [];
   for (let i = 0; i < bounds.length - 1; i++) if (bounds[i + 1] - bounds[i] >= 0.9) shots.push([bounds[i], bounds[i + 1]]);
   const out = [], v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url;
@@ -2727,6 +2746,18 @@ async function tsShotZooms(url, cuts, dur, sig, prog){
     for (let i = 0; i < shots.length; i++){
       tsCheck(sig); prog("Measuring slow zooms… " + (i + 1) + " of " + shots.length);
       const [a, b] = shots[i], fa = await grab(a + 0.12), fm = await grab((a + b) / 2), fb = await grab(b - 0.12);
+      /* best measure: against the source clip at the same moments. Camera movement is in both, so it cancels out and only
+         a zoom added in the edit remains (a fixed punch-in's magnification cancels out too) */
+      if (srcAt){ let dec = null;
+        try {
+          const sa = await srcAt(a + 0.12, w, h), sm = await srcAt((a + b) / 2, w, h), sb = await srcAt(b - 0.12, w, h);
+          if (sa && sm && sb){ const za = tsPairZoom(sa, fa), zm = tsPairZoom(sm, fm), zb = tsPairZoom(sb, fb), good = z => Math.min(z.e, z.same) < 8;
+            if (good(za) && good(zm) && good(zb)){ const r = zb.s / za.s, r1 = zm.s / za.s, r2 = zb.s / zm.s, dr = x => x > 1.02 ? 1 : x < 0.98 ? -1 : 0, d = dr(r);
+              dec = { s: r, steady: d !== 0 && dr(r1) !== -d && dr(r2) !== -d && (dr(r1) === d || dr(r2) === d) }; } }
+        } catch (e) { if (e.name === "AbortError") throw e; }
+        if (dec){ if (dec.steady && (dec.s >= 1.1 || dec.s <= 0.91) && dec.s > 0.68 && dec.s < 1.47) out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +dec.s.toFixed(2), kind: dec.s > 1 ? "push_in" : "pull_out", vs: "source" }); continue; }
+      }
+      /* no usable source match: judge from the golden edit's own frames */
       const all = tsPairZoom(fa, fb), h1 = tsPairZoom(fa, fm), h2 = tsPairZoom(fm, fb);
       const dir = x => x > 1.02 ? 1 : x < 0.98 ? -1 : 0, d = dir(all.s);
       const steady = d !== 0 && dir(h1.s) !== -d && dir(h2.s) !== -d && (dir(h1.s) === d || dir(h2.s) === d);
@@ -2735,7 +2766,8 @@ async function tsShotZooms(url, cuts, dur, sig, prog){
          the difference between the frames, and the two halves must add up to the whole */
       const real = x => x.s > 0.68 && x.s < 1.47;
       const adds = Math.abs(Math.log(h1.s * h2.s / all.s)) < 0.06;
-      if (steady && real(all) && real(h1) && real(h2) && adds && (all.s >= 1.06 || all.s <= 0.94) && all.e < 0.6 * all.same) out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +all.s.toFixed(2), kind: all.s > 1 ? "push_in" : "pull_out" });
+      if (!(steady && real(all) && real(h1) && real(h2) && adds && (all.s >= 1.1 || all.s <= 0.91) && all.e < 0.6 * all.same)) continue;
+      out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +all.s.toFixed(2), kind: all.s > 1 ? "push_in" : "pull_out" });
     }
   } finally { v.removeAttribute("src"); v.load(); }
   return out;
@@ -2793,6 +2825,50 @@ async function tsEdlText(t, sig){
   const node = await megaNode(url), link = parseMegaLink(url);
   const u = "/mega-stream/" + [link.root, link.key, megaHandle(node), node.name].map(encodeURIComponent).join("/");
   return new TextDecoder().decode(await tsBytes(u, sig, () => {}));
+}
+/* EDL hints for each cut's type. The EDL can't see zooms, but it knows whether the two sides of a cut come from the same
+   clip and whether the source continues (same moment) or skips ahead or back. Combined with the frame measurement:
+   - same clip, source continues: it can't be a jump cut. A punch if the frames show any clean size change; otherwise a
+     reframe (framing changes some other way) or no visible cut at all (a "join", e.g. only the speed changes there).
+   - same clip, source skips: a jump cut. Only a punch when the frames alone prove a big, clean size change (1.25x or more),
+     because the camera or person shifting between moments also changes the size a little and must not read as a punch.
+   - different clips: the same strong proof is needed for a punch; a similar picture there is a jump cut between takes.
+   Cuts the frame scan missed (added from the EDL) are measured here from frames grabbed at the exact edit point. */
+async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
+  const vid = rows.filter(r => r.video !== false && r.ci >= 0).sort((a, b) => a.r0 - b.r0);
+  const checkable = vid.filter(r => r.status !== "not checked" && r.status !== "too short to check");
+  const good = vid.filter(r => r.status === "confirmed" || r.status === "consistent");
+  if (!good.length || good.length < 0.5 * checkable.length) return;              /* an EDL the golden edit mostly contradicts (another version of the edit) gives no hints */
+  const okRow = r => r.status === "confirmed" || r.status === "consistent";
+  let v = null, w = 0, h = 0;
+  const strip = async t => {                                                     /* four frames around the edit point, laid out like the scan's strips */
+    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; await tsWait(v, "loadedmetadata", 60000, sig);
+             const k = 180 / v.videoWidth; w = 180; h = Math.round(v.videoHeight * k); }
+    const c = document.createElement("canvas"); c.width = 4 * w + 12; c.height = h; const g = c.getContext("2d");
+    const at = [-1.5, -0.5, 0.5, 1.5], xs = [0, w, 2 * w + 12, 3 * w + 12];
+    for (let i = 0; i < 4; i++){ v.currentTime = Math.max(0, Math.min(v.duration - 0.02, t + at[i] / fps)); await tsWait(v, "seeked", 30000, sig); g.drawImage(v, xs[i], 0, w, h); }
+    return { img: c, thumb: { w: c.width, h } };
+  };
+  try {
+    for (const s of shotList){
+      tsCheck(sig);
+      const bi = vid.findIndex(r => Math.abs(r.r0 - s.t) <= 0.1); if (bi <= 0) continue;
+      const A = vid[bi - 1], B = vid[bi];
+      if (Math.abs(A.r1 - B.r0) > 0.1 || !(okRow(A) || okRow(B))) continue;   /* not back to back, or neither side confirmed */
+      const same = A.ci === B.ci, gap = B.s0 - A.s1, rel = !same ? "diff" : Math.abs(gap) <= 0.08 ? "cont" : "jump";
+      let m = s.m;
+      if (!m && s.fromEdl){ prog("Matching to source clips: checking an edit point from the EDL…"); const st = await strip(s.t); m = tsZoomAt(st.img, st.thumb); s.m = m; }
+      const was = s.kind; s.edl = rel;
+      if (!m){ s.kind = rel === "cont" ? "join" : rel === "jump" ? "jump_cut" : "cut"; continue; }
+      const edge = m.scale >= 2.5, dirK = m.dir === "in" ? "punch_in" : "punch_out";
+      const strong = !edge && m.zoomErr < 0.3 * m.same && m.scale >= 1.25;
+      if (rel === "cont") s.kind = !edge && m.zoomErr < 0.85 * m.same && m.same >= 1 ? dirK : m.same < 1.5 ? "join" : "reframe";
+      else if (rel === "jump"){ s.kind = strong ? dirK : "jump_cut"; if (strong) s.jump = true; }
+      else s.kind = strong ? dirK : (was === "punch_in" || was === "punch_out") ? (m.same < 4 ? "jump_cut" : "cut") : (s.fromEdl ? (m.same < 4 ? "jump_cut" : "cut") : was);
+      if ((s.kind === "punch_in" || s.kind === "punch_out") && !(s.scale > 1.07)) s.scale = m.scale;
+      if (s.kind !== was) s.edlChanged = was;
+    }
+  } finally { if (v){ v.removeAttribute("src"); v.load(); } }
 }
 /* check each EDL edit against the golden edit: are the frames the EDL predicts the frames that are there? */
 function tsEdlCheck(edl, G, srcs, clips){
@@ -3018,6 +3094,7 @@ async function tsSourceMap(ctx){
     });
     edlRows.filter(edlOk).forEach(e => { if (e.r0 > 0.05 && !shotList.some(s => Math.abs(s.t - e.r0) < 0.15)) shotList.push({ t: +e.r0.toFixed(2), kind: "cut", scale: 1, fromEdl: true }); });
     shotList.sort((a, b) => a.t - b.t);
+    try { await tsEdlKinds(shotList, edlRows, gold.url, ctx.fps || 30, sig, prog); } catch (e) { if (e.name === "AbortError") throw e; warn.push("the EDL's cut types couldn't be checked (" + (e.message || e) + ")"); }
   }
   const cutT = shotList.map(s => s.t), bounds = [0, ...cutT, G.dur], kindAt = {}; shotList.forEach(s => { kindAt[s.t] = s; });
   const map = [];
@@ -3171,10 +3248,11 @@ async function tsRun(){
         skipped: src.skipped.map(s => ({ id: s.id, clip: src.names[s.ci], a: +s.a.toFixed(2), b: +s.b.toFixed(2) })),
         events: src.events.map(e => ({ t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), labels: e.labels })) };
       /* slow push-ins and pull-outs inside each shot (measured on the final list of cuts) */
-      let zooms = null; const finalShots = (src && src.shots) || shots;
-      if (finalShots){ try { zooms = await tsShotZooms(gold.url, finalShots, fr.dur, sig, prog); } catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "Slow zooms couldn't be measured (" + (e.message || e) + ")."; } }
+      let zooms = null; const finalShots = ((src && src.shots) || shots || null) && ((src && src.shots) || shots).filter(s => s.kind !== "join");
+      if (finalShots){ const srcAt = src ? tsSrcFrames(src.map, V().clips.slice(), sig) : null;
+        try { zooms = await tsShotZooms(gold.url, finalShots, fr.dur, sig, prog, srcAt); } catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "Slow zooms couldn't be measured (" + (e.message || e) + ")."; } finally { if (srcAt) srcAt.close(); } }
       return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [], zooms,
-               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale })), warn };
+               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "" })), warn };
     };
     let M = tsMeasured.get(mKey);
     if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); tsMeasured.set(mKey, M); }
@@ -3207,11 +3285,19 @@ async function tsRun(){
   }
 }
 $("tsRun").addEventListener("click", tsStart);
+/* Upload EDL button: green when this task has an EDL (a golden_edit_edl link in the sheet, or one uploaded here), red when not */
+function tsEdlBtn(){
+  const b = document.querySelector(".tsedl"); if (!b) return;
+  const up = !!(cur && cur.edlUpload), link = !!(cur && sc(cur.n, "edl").trim());
+  b.classList.toggle("has", up || link); b.classList.toggle("none", !!cur && !up && !link);
+  b.title = up ? "EDL uploaded for this task. Click to replace it." : link ? "EDL found in the sheet's golden_edit_edl column (MEGA). Click to use a different file instead."
+    : "No EDL for this task: the sheet's golden_edit_edl column is empty. Click to upload one.";
+}
 $("tsEdlIn").addEventListener("change", e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f || !cur) return;
   const rd = new FileReader();
   rd.onload = () => { cur.edlUpload = String(rd.result || ""); const n = tsParseEDL(cur.edlUpload, 30).events.length;
-    tsStat(n ? "EDL loaded for this task (" + f.name + ", " + n + " edit lines). The next Retest checks it against the golden edit and uses what it confirms." : "That file doesn't look like an EDL (no edits found).", !n); if (!n) delete cur.edlUpload; };
+    tsStat(n ? "EDL loaded for this task (" + f.name + ", " + n + " edit lines). The next Retest checks it against the golden edit and uses what it confirms." : "That file doesn't look like an EDL (no edits found).", !n); if (!n) delete cur.edlUpload; tsEdlBtn(); };
   rd.readAsText(f);
 });
 /* the feedback line: Enter runs Retest; an unsent draft is kept per task */
