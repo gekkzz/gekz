@@ -216,6 +216,11 @@ td.c-view{display:none}
 .csfoot{font-size:12px;color:var(--mut);margin-top:4px}
 .csre{margin-left:auto;padding:3px 10px !important;font-size:12px !important;min-height:0 !important;height:auto !important}
 .tab[hidden]{display:none !important}
+#megaBtn[hidden]{display:none !important}
+/* the Manual task stands apart from the sheet's tasks: purple outline on the Task box, purple entry in the menu */
+#taskSel.manual{border-color:#a07ad6;box-shadow:0 0 0 1px #a07ad6;color:#d9c8f5}
+#taskSel option[value="__manual__"]{color:#c5a8f0;font-weight:600}
+#taskSel option{color:var(--fg)}
 #p-clips .tsrow{flex-wrap:nowrap;align-items:flex-start}
 #p-clips .tsrow .btn{flex-shrink:0}
 .csreset{margin-left:auto;order:9}
@@ -758,7 +763,10 @@ let sheet = null;          /* { head, rows, ix, name } */
 let tasks = [];            /* one object per task row */
 let cur = null;            /* current task */
 let dirty = false;
-const NOTASK = newTaskState(null);   /* holds videos/notes before any CSV is loaded */
+/* the Manual task: a standalone task that is never part of the CSV. It holds whatever you upload by hand (golden edit,
+   source clips, prompt, EDL / XML) with or without a sheet loaded, is never written to the downloaded CSV, and its
+   retest results are kept for this tab only. It is also what the app falls back to when no sheet task is open. */
+const NOTASK = Object.assign(newTaskState(null), { id: "Manual", key: "__manual__", manual: true }), MANUAL = NOTASK;
 
 /* tLabel: how a task is named on screen ("sample_01 · Edit 2 of 2" for paired tasks); t.key: its unique key for storage */
 const tLabel = t => !t ? "" : t.id + (t.parts > 1 ? " \u00b7 Edit " + t.part + " of " + t.parts : "");
@@ -766,7 +774,7 @@ function newTaskState(rowIndex){
   return { n: rowIndex, id: "", key: "", rows: [], base: {}, extra: { I: [], E: [] }, text: {},
            undo: [], vids: { clips: [], active: null, gold: null, gen: null } };
 }
-const sc = (rowIndex, key) => { const i = sheet && sheet.ix[key]; return i >= 0 ? (sheet.rows[rowIndex][i] ?? "") : ""; };
+const sc = (rowIndex, key) => { if (rowIndex == null || rowIndex < 0) return ""; const i = sheet && sheet.ix[key]; return i >= 0 ? ((sheet.rows[rowIndex] || [])[i] ?? "") : ""; };
 
 /* ---------- rubric lines ---------- */
 const ITEM = /^([IE]\d+)\.\s*\[W:\s*([^,\]]*?)\s*(?:,\s*T:\s*([^\]]*?))?\s*\]\s?([\s\S]*)$/;
@@ -848,10 +856,8 @@ function load(text, name){
   /* reloading a sheet keeps videos already loaded for tasks with the same ID */
   tasks.forEach(t => { const o = oldVids[t.key]; if (o){ t.vids = o.vids; delete oldVids[t.key]; } });
   Object.values(oldVids).forEach(clearVids);
-  /* videos and notes added before the sheet was loaded go to the first task */
+  /* videos uploaded under Manual stay with Manual (it is standalone); the sheet opens on its own tasks */
   const first = sortedTasks()[0] || null;
-  if (first && NOTASK.vids.clips.length + (NOTASK.vids.gold ? 1 : 0) + (NOTASK.vids.gen ? 1 : 0)) first.vids = NOTASK.vids;
-  NOTASK.vids = { clips: [], active: null, gold: null, gen: null };
   dirty = false; cur = null;
   $("dl").disabled = false; $("add").disabled = false;
   $("taskbar").hidden = false; $("tbl").hidden = false; $("empty").hidden = true;
@@ -893,11 +899,11 @@ function sortedTasks(){
 }
 function fillTaskSel(){
   const list = sortedTasks();
-  $("taskSel").innerHTML = list.map(t => {
+  $("taskSel").innerHTML = '<option value="__manual__">Manual (standalone, not in the CSV)</option>' + (list.length ? '<option disabled>\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500</option>' : "") + list.map(t => {
     const cat = sc(t.n, "cat").trim();
     return '<option value="' + escA(t.key) + '">' + (t.n + 2) + ". " + esc(tLabel(t)) + (cat ? " \u2014 " + esc(cat) : "") + '</option>';   /* t.n + 2 = the row in the spreadsheet (row 1 is the header) */
   }).join("");
-  if (cur && list.includes(cur)) $("taskSel").value = cur.key;
+  if (cur && (list.includes(cur) || cur.manual)) $("taskSel").value = cur.key;
   markCurOpt();
   const q = $("taskSearch").value.trim();
   $("tfound").textContent = q ? (list.length ? list.length + " match" + (list.length === 1 ? "" : "es") : "No matches") : "";
@@ -907,7 +913,7 @@ function markCurOpt(){ for (const o of $("taskSel").options) o.classList.toggle(
 function updNav(){
   const list = sortedTasks(), i = cur ? list.indexOf(cur) : -1;
   $("prevT").disabled = i <= 0; $("nextT").disabled = i < 0 || i >= list.length - 1;
-  $("tpos").textContent = i >= 0 ? (i + 1) + " of " + list.length : "";
+  $("tpos").textContent = i >= 0 ? (i + 1) + " of " + list.length : cur && cur.manual ? "Standalone" : "";
 }
 
 /* ---------- switching tasks ---------- */
@@ -933,16 +939,18 @@ function selectTask(t){
     $("taskSel").value = cur.key;
     markCurOpt();
     const bits = [sc(cur.n, "cat"), sc(cur.n, "model"), sc(cur.n, "dur") ? sc(cur.n, "dur") + " s" : ""].map(s => s.trim()).filter(Boolean);
-    $("tmeta").textContent = bits.join(" \u00b7 ");
+    $("tmeta").textContent = cur.manual ? "Not part of the CSV: nothing here is exported" : bits.join(" \u00b7 ");
     $("rheadTask").textContent = tLabel(cur);
+    $("add").disabled = !sheet || !!cur.manual;
+    $("taskSel").classList.toggle("manual", !!cur.manual);
   }
   updNav(); draw(); updUndo(); setMegaBtn();
-  if (cur && sheetHash) lastTaskSet(sheetHash, cur.key);
+  if (cur && sheetHash && !cur.manual) lastTaskSet(sheetHash, cur.key);
   if (cur && cur.mega === "ready") warmTask(cur);
   Object.values(slots).forEach(el => { if (el !== slots.rubric) el.scrollTop = 0; });
   if (curTab === "rubric") window.scrollTo(0, 0);
 }
-$("taskSel").addEventListener("change", () => selectTask(tasks.find(t => t.key === $("taskSel").value) || null));
+$("taskSel").addEventListener("change", () => selectTask($("taskSel").value === MANUAL.key ? MANUAL : tasks.find(t => t.key === $("taskSel").value) || MANUAL));
 $("prevT").addEventListener("click", () => { const l = sortedTasks(), i = l.indexOf(cur); if (i > 0) selectTask(l[i - 1]); });
 $("nextT").addEventListener("click", () => { const l = sortedTasks(), i = l.indexOf(cur); if (i >= 0 && i < l.length - 1) selectTask(l[i + 1]); });
 /* typing in Search narrows the Task menu and opens the first match if the current task no longer fits */
@@ -2026,7 +2034,7 @@ $("megaBtn").addEventListener("click", () => megaLoad());
 const MEGA_LABEL = { idle: "Load videos from MEGA", loading: "Loading Videos...", ready: "Task Videos Ready" };
 function setMegaBtn(){
   const st = (cur && cur.mega) || "idle", b = $("megaBtn");
-  b.textContent = MEGA_LABEL[st]; b.disabled = st !== "idle"; b.classList.toggle("ready", st === "ready");
+  b.textContent = MEGA_LABEL[st]; b.disabled = st !== "idle" || !!(cur && cur.manual); b.hidden = !!(cur && cur.manual);   /* Manual has no MEGA links */ b.classList.toggle("ready", st === "ready");
   b.title = st === "ready" ? "This task's videos are loaded" : st === "loading" ? "Loading this task's videos from MEGA" : "Load this task's videos from the MEGA links in the sheet";
   /* the same button inside empty Side by Side halves */
   document.querySelectorAll(".sbsnote .megaload").forEach(x => { x.textContent = MEGA_LABEL[st]; x.disabled = st !== "idle"; });
@@ -2368,14 +2376,14 @@ const tsMeasured = new Map();   /* this session's measurements per task + golden
    from new measurements, still applying every round of saved feedback, so fixes in the update actually take effect. */
 const TS_SESSION = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 let tsBusy = false, tsTask = null, tsCtl = null, tsWorker = null, tsAsrReq = 0;
-const tsKey = () => cur && sheetHash ? sheetHash + "|" + cur.key : null;
+const tsKey = () => cur && cur.manual ? MANUAL.key : cur && sheetHash ? sheetHash + "|" + cur.key : null;
 function tsAll(){
   let a = {}; try { a = JSON.parse(localStorage.getItem(TS_STORE) || "{}") || {}; } catch (_) {}
   const cut = Date.now() - TS_KEEP_DAYS * 864e5; Object.keys(a).forEach(k => { if (!(a[k] && a[k].at > cut)) delete a[k]; });
   return a;
 }
-function tsPut(rec){ const k = tsKey(); if (!k) return; const a = tsAll(); if (rec) a[k] = rec; else delete a[k]; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {} }
-const tsGet = () => { const k = tsKey(); return k ? tsAll()[k] || null : null; };
+function tsPut(rec){ const k = tsKey(); if (!k) return; if (cur && cur.manual){ MANUAL.tsRec = rec || null; return; } const a = tsAll(); if (rec) a[k] = rec; else delete a[k]; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {} }
+const tsGet = () => { const k = tsKey(); if (cur && cur.manual) return MANUAL.tsRec || null; return k ? tsAll()[k] || null : null; };
 function tsStat(txt, err){ const e = $("tsStat"); e.textContent = txt; e.classList.toggle("err", !!err); }
 const TS_IDLE = "Writes a new prompt from the golden edit, then merges it with the prompt above.";
 function tsSyncIn(){ if ($("testPrompt").value !== $("notesPrompt").value) $("testPrompt").value = $("notesPrompt").value; tsStaleCheck(); }
@@ -3324,7 +3332,7 @@ async function tsSourceMap(ctx){
 function tsStart(){
   if (tsBusy) return;
   if (location.protocol === "file:"){ tsStat("Retest only works on your Vercel site, not when index.html is opened from your computer.", true); return; }
-  if (!cur){ tsStat("Upload the task sheet and pick a task first.", true); return; }
+  if (!cur){ tsStat("Pick a task first (or Manual, for files you upload yourself).", true); return; }
   if (!V().gold){ tsStat("This task has no golden edit yet. Load the videos from MEGA, or upload the golden edit.", true); return; }
   if (!V().clips.length){ tsStat("This task has no source clips yet. Retest compares the golden edit with them, so load the videos from MEGA or upload the source clips first.", true); return; }
   if (!tcPass){ $("tsPw").hidden = false; tsStat("Enter the check password (the same one Test Against Rubric uses)."); $("tsPwIn").focus(); return; }
@@ -3413,7 +3421,8 @@ async function tsRun(){
     if (!res.ok || !data || !data.report){ if (mine()) tsStat((data && data.error) || ("The retest failed (HTTP " + res.status + ")."), true); return; }
     const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut, zooms, session: TS_SESSION,
       revised: revise ? { newP: prevRec.newP || "", merged: prevRec.merged || "" } : null };
-    const a = tsAll(); a[key] = rec; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {}
+    if (task.manual) task.tsRec = rec;
+    else { const a = tsAll(); a[key] = rec; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {} }
     if (mine()){ tsLoad(); tsStat(warn ? "Done, with a warning below." : "Done."); }
   } catch (e) {
     if (mine()) tsStat(e.name === "AbortError" ? "Stopped." : /Failed to fetch|NetworkError/i.test(e.message) ? "Could not reach the retest service. Check your connection and try again." : (e.message || String(e)), e.name !== "AbortError");
@@ -4455,6 +4464,7 @@ function formatAdvice(name, f){
   return null;
 }
 
+$("taskbar").hidden = false; fillTaskSel(); selectTask(MANUAL);   /* Manual is open until a sheet task is picked */
 sheetRestore();   /* last: everything above is set up */
 </script>
 </body>
