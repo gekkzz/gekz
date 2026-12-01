@@ -984,7 +984,7 @@ $("manReset").addEventListener("click", () => {
   delete MANUAL.edlUpload; delete MANUAL.xmlUpload; delete MANUAL.tsRec;
   Object.keys(csRes).forEach(k => delete csRes[k]);
   for (const k of [...tsMeasured.keys()]) if (k.startsWith(MANUAL.key + "|")) tsMeasured.delete(k);
-  loadTexts(); showVids(MANUAL); placeVids(); draw(); updUndo(); tsLoad(); setMegaBtn();
+  loadTexts(); showVids(MANUAL); placeVids(); draw(); updUndo(); tsLoad(); setMegaBtn(); csRenderClips();
   tsStat("Manual cleared. Upload the golden edit, source clips and prompt for the next task.");
 });
 $("taskSel").addEventListener("change", () => selectTask($("taskSel").value === MANUAL.key ? MANUAL : tasks.find(t => t.key === $("taskSel").value) || MANUAL));
@@ -3724,7 +3724,7 @@ function csRenderClips(keepCards){
   list.forEach(c => { const on = c === v.active; c.host.hidden = !on; if (!on) c.player.pause(); });
   $("csTop").hidden = !list.length;
   $("clipsEmpty").hidden = list.length > 0; $("csManHint").hidden = !!(cur && cur.manual);
-  if (!keepCards) csRender();
+  if (!keepCards || !list.length || Object.keys(csRes).some(k => !list.some(c => c.name === k))) csRender();   /* redraw when clips were removed */
   updBuffering();
 }
 $("csTabs").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; V().active = V().clips[+b.dataset.i]; csRenderClips(); });
