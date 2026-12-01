@@ -2360,6 +2360,10 @@ const TS_ASR_MODEL = "Xenova/whisper-base";
 const TS_TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1/dist/transformers.min.js";
 const TS_BUDGET = 3.4e6;                       /* base64 bytes of images per request (Vercel takes about 4.5 MB) */
 const tsMeasured = new Map();   /* this session's measurements per task + golden edit + clips */
+/* this tab's id: revision mode (keep the prompt, edit only what the feedback asks) only applies to a prompt written in
+   this same tab. After the tab is closed and reopened (for example after an update), Retest always writes a fresh prompt
+   from new measurements, still applying every round of saved feedback, so fixes in the update actually take effect. */
+const TS_SESSION = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 let tsBusy = false, tsTask = null, tsCtl = null, tsWorker = null, tsAsrReq = 0;
 const tsKey = () => cur && sheetHash ? sheetHash + "|" + cur.key : null;
 function tsAll(){
@@ -2381,7 +2385,7 @@ function tsLoad(){
   const r = tsGet();
   $("tsPw").hidden = true;
   $("tsFb").hidden = !r; $("tsFb").value = (r && r.draft) || "";
-  if (!tsBusy) tsStat(r ? "" : TS_IDLE);
+  if (!tsBusy) tsStat(!r ? TS_IDLE : r.session !== TS_SESSION ? "Saved from an earlier visit. Retest will measure the golden edit again and write a fresh prompt, still applying your saved feedback." : "");
   else if (tsTask !== cur) tsStat("A retest is still running for task " + (tsTask ? tLabel(tsTask) : "") + ". Its prompts will be saved there.");
   if (!r){ $("tsOut").hidden = true; return; }
   $("tsOut").hidden = false;
@@ -3119,7 +3123,7 @@ async function tsRun(){
   const task = cur, gold = V().gold, key = tsKey(), orig = $("notesPrompt").value.trim(), multi = $("notesMulti").value.trim();
   const prevRec = tsGet(), fbNew = $("tsFb").hidden ? "" : $("tsFb").value.trim();
   const feedback = ((prevRec && prevRec.feedback) || []).concat(fbNew ? [fbNew] : []);   /* every round of feedback still applies */
-  const revise = !!fbNew && !!(prevRec && prevRec.newP);   /* new feedback on an existing prompt: edit it minimally instead of rewriting */
+  const revise = !!fbNew && !!(prevRec && prevRec.newP) && prevRec.session === TS_SESSION;   /* new feedback on a prompt written in this tab: edit it minimally instead of rewriting */
   tsBusy = true; tsTask = task; $("tsRun").disabled = true; $("tsStop").hidden = false; $("tsPw").hidden = true;
   tsCtl = new AbortController(); const sig = tsCtl.signal, mine = () => cur === task;
   const prog = txt => { if (mine()) tsStat(txt); };
@@ -3191,7 +3195,7 @@ async function tsRun(){
     if (res.status === 404){ if (mine()) tsStat("Retest isn't set up on this site yet: the api/synth.js file is missing from the deployment.", true); return; }
     if (res.status === 413){ if (mine()) tsStat("The golden edit's frames were too large to send in one request.", true); return; }
     if (!res.ok || !data || !data.report){ if (mine()) tsStat((data && data.error) || ("The retest failed (HTTP " + res.status + ")."), true); return; }
-    const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut, zooms,
+    const r = data.report, rec = { at: Date.now(), orig, newP: r.new_prompt || "", merged: orig ? (r.merged_prompt || "") : "", report: r, meta: data.meta, warn, feedback, source: srcBody, shots: shotsOut, zooms, session: TS_SESSION,
       revised: revise ? { newP: prevRec.newP || "", merged: prevRec.merged || "" } : null };
     const a = tsAll(); a[key] = rec; try { localStorage.setItem(TS_STORE, JSON.stringify(a)); } catch (_) {}
     if (mine()){ tsLoad(); tsStat(warn ? "Done, with a warning below." : "Done."); }
