@@ -596,7 +596,8 @@ td.id{width:64px}
       <div class="tsrow">
         <button class="btn o-cyan" id="tsRun">Retest</button>
         <button class="btn" id="tsStop" hidden>Stop</button>
-        <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)">Upload EDL<input id="tsEdlIn" type="file" accept=".edl,.txt" hidden></label>
+        <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)"><span class="lbl">Upload EDL</span><input id="tsEdlIn" type="file" accept=".edl,.txt" hidden></label>
+        <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt" hidden></label>
         <span class="tsstat" id="tsStat" aria-live="polite">Writes a new prompt from the golden edit, then merges it with the prompt above.</span>
         <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next Retest, e.g. the second caption is wrong" aria-label="Feedback for the next Retest">
       </div>
@@ -746,7 +747,7 @@ function toCSV(rows){
 
 /* ---------- sheet columns (matched by header name) ---------- */
 const COL = { id: "task_id", prompt: "prompt", cat: "category", src: "input_files", multi: "multi_take_moments",
-  gold: "golden_edit_video", edl: "golden_edit_edl", gen: "generated_video", model: "model", dur: "generated_duration_sec",
+  gold: "golden_edit_video", edl: "golden_edit_edl", xml: "golden_edit_xml", gen: "generated_video", model: "model", dur: "generated_duration_sec",
   pos: "rubric_positive", pfp: "rubric_pass_fail_positive", neg: "rubric_negative", pfn: "rubric_pass_fail_negative",
   score: "rubric_score", good: "what_did_well", bad: "what_was_wrong" };
 const NEEDED = ["id", "pos", "pfp", "neg", "pfn"];
@@ -2410,7 +2411,7 @@ function tsInfo(r){
           + (sp.length ? '; speed changes: ' + sp.reduce((a, m) => { const l = a[a.length - 1]; if (l && Math.abs(l.r - m.r) < 0.01 && Math.abs(l.g1 - m.g0) < 0.05) l.g1 = m.g1; else a.push({ g0: m.g0, g1: m.g1, r: m.r }); return a; }, [])
               .map(m => fmt(m.g0) + "\u2013" + fmt(m.g1) + " (" + (m.r >= 10 ? Math.round(m.r) : m.r.toFixed(2)) + "\u00d7)").join(", ") : '; no speed changes found')
           + (S.skipped.length ? '; ' + S.skipped.length + ' left-out part' + (S.skipped.length === 1 ? "" : "s") + ' shown to Claude' : '') + (S.unused.length ? '; not used: ' + esc(S.unused.join(", ")) : '') + '</p>'
-          + (S.edl ? '<p><b>EDL:</b> ' + S.edl.length + ' edit' + (S.edl.length === 1 ? "" : "s") + ': ' + ["confirmed", "consistent", "contradicted", "not checked", "too short to check"].map(k => [k, S.edl.filter(e => e.status === k).length]).filter(x => x[1]).map(x => x[1] + " " + x[0]).join(", ") + '</p>' : S.edlMissing ? '<p><b>EDL:</b> none for this task</p>' : '')
+          + (S.edl ? '<p><b>' + (S.listFrom === "xml" ? "XML" : "EDL") + ':</b> ' + S.edl.length + ' edit' + (S.edl.length === 1 ? "" : "s") + ': ' + ["confirmed", "consistent", "contradicted", "not checked", "too short to check"].map(k => [k, S.edl.filter(e => e.status === k).length]).filter(x => x[1]).map(x => x[1] + " " + x[0]).join(", ") + '</p>' : S.edlMissing ? '<p><b>EDL / XML:</b> none for this task</p>' : '')
           + '<p><b>Added sounds:</b> ' + (S.events.length ? S.events.map(e => fmt(e.t0) + (e.labels && e.labels.length ? " (" + esc(e.labels.slice(0, 3).map(l => l.label).join(", ")) + ")" : "")).join("; ") : (S.audioNote ? esc(S.audioNote) : "none found")) + '</p>'; })() : "")
     + ((x.requirements || []).length ? '<details class="tsreq"><summary>Checklist the New Prompt was written from (' + x.requirements.length + ')</summary>' + li(x.requirements) + '</details>' : "")
     + (r.revised ? '<details class="tsrev" open><summary>What this revision changed (only the feedback was meant to change anything)</summary>'
@@ -2817,6 +2818,82 @@ function tsParseEDL(text, fps){
   });
   return { title, events, fps };
 }
+/* ---------- Retest: the editor's XML timeline (Premiere / Final Cut 7 "xmeml" export) ----------
+   Like the EDL it lists every edit (source clip, source in/out, where it sits, speed), but it also holds the editor's
+   Scale settings, so punch-ins (a scale change between edits) and slow zooms (scale keyframes inside an edit) are read
+   exactly instead of estimated. It is checked against the golden edit the same way as the EDL. Only footage counts as an
+   edit: titles, graphics and stills placed on upper tracks are overlays, not shots. */
+function tsParseXML(text){
+  const doc = new DOMParser().parseFromString(String(text || ""), "application/xml");
+  if (doc.querySelector("parsererror")) return { events: [], zooms: [], fps: 30, error: "not readable XML" };
+  const seq = doc.querySelector("sequence"); if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the XML" };
+  const kid = (el, name) => el && [...el.children].find(c => c.tagName === name);
+  const txt = (el, name) => { const c = kid(el, name); return c ? c.textContent.trim() : ""; };
+  const rate = kid(seq, "rate"), tb = +txt(rate, "timebase") || 30, ntsc = /true/i.test(txt(rate, "ntsc")), fps = ntsc ? tb * 1000 / 1001 : tb;
+  const files = {};                                                           /* <file id> can be defined once and referenced later */
+  doc.querySelectorAll("file[id]").forEach(f => { const n = txt(f, "name") || (txt(f, "pathurl").split("/").pop() || ""); if (n) files[f.getAttribute("id")] = decodeURIComponent(n); });
+  const isFootage = n => /\.(mp4|mov|m4v|avi|mkv|mts|m2ts|mxf|webm|3gp|hevc)$/i.test(n || "");
+  const param = (clip, effName, parName) => {
+    for (const e of clip.querySelectorAll("effect")){
+      if (!new RegExp(effName, "i").test(txt(e, "name") + " " + txt(e, "effectid"))) continue;
+      for (const pr of e.querySelectorAll("parameter")){
+        if (!new RegExp("^" + parName + "$", "i").test(txt(pr, "name") || txt(pr, "parameterid"))) continue;
+        const kfs = [...pr.querySelectorAll("keyframe")].map(k => ({ when: +txt(k, "when"), value: +txt(k, "value") })).filter(k => isFinite(k.when) && isFinite(k.value));
+        return { value: +txt(pr, "value"), kfs };
+      }
+    }
+    return null;
+  };
+  const items = [], tracks = [...seq.querySelectorAll("media > video > track")];
+  tracks.forEach((tr, ti) => {
+    if (/false/i.test(txt(tr, "enabled"))) return;
+    [...tr.children].filter(c => c.tagName === "clipitem").forEach((c, ci, arr) => {
+      if (/false/i.test(txt(c, "enabled"))) return;
+      const f = kid(c, "file"), name = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
+      if (!isFootage(name)) return;
+      let st = +txt(c, "start"), en = +txt(c, "end");
+      if (st < 0 && ci > 0) st = +txt(arr[ci - 1], "end"); if (en < 0 && ci < arr.length - 1) en = +txt(arr[ci + 1], "start");
+      if (!(en > st)) return;
+      const sp = param(c, "time ?remap", "speed"), rev = param(c, "time ?remap", "reverse");
+      const speed = (sp && isFinite(sp.value) && sp.value > 0 ? sp.value : 100) / 100;
+      const tIn = +txt(c, "pproTicksIn"), tOut = +txt(c, "pproTicksOut"), TICK = 254016000000;
+      const s0 = isFinite(tIn) && txt(c, "pproTicksIn") ? tIn / TICK : (+txt(c, "in")) * speed / fps;
+      const s1 = isFinite(tOut) && txt(c, "pproTicksOut") ? tOut / TICK : (+txt(c, "out")) * speed / fps;
+      const scP = param(c, "basic motion|motion", "scale");
+      const kf = scP && scP.kfs.length >= 2 ? scP.kfs.slice().sort((a, b) => a.when - b.when) : null;
+      const sc0 = kf ? kf[0].value : (scP && isFinite(scP.value) ? scP.value : 100), sc1 = kf ? kf[kf.length - 1].value : sc0;
+      items.push({ track: ti, r0: st / fps, r1: en / fps, s0, s1, speed, reversed: !!(rev && rev.value > 0), clip: name.trim(), sc0, sc1,
+                   kfT: kf ? [kf[0].when / fps, kf[kf.length - 1].when / fps] : null });
+    });
+  });
+  /* flatten: at any moment the highest footage track is what's on screen */
+  const bt = [...new Set(items.flatMap(i => [i.r0, i.r1]))].sort((a, b) => a - b), events = [];
+  for (let i = 0; i < bt.length - 1; i++){
+    const a = bt[i], b = bt[i + 1], mid = (a + b) / 2, top = items.filter(x => x.r0 <= mid && x.r1 > mid).sort((x, y) => y.track - x.track)[0];
+    if (!top) continue;
+    const last = events[events.length - 1];
+    if (last && last.src === top && Math.abs(last.r1 - a) < 1e-6){ last.r1 = b; continue; }
+    events.push({ src: top, r0: a, r1: b });
+  }
+  const out = events.map(e => { const x = e.src, k = x.speed;
+    return { video: true, audio: false, clip: x.clip, r0: e.r0, r1: e.r1, s0: x.s0 + (e.r0 - x.r0) * k, s1: x.s0 + (e.r1 - x.r0) * k, speed: k,
+             sc0: x.sc0, sc1: x.sc1, kfT: x.kfT, itemR0: x.r0, levels: [], muted: false, trans: "C", transDur: 0, fromXml: true }; });
+  /* slow zooms: scale keyframes inside an edit that change the size by 5% or more */
+  const zooms = [];
+  out.forEach(e => { if (e.kfT && e.sc0 > 0 && Math.abs(Math.log(e.sc1 / e.sc0)) >= Math.log(1.05)){
+    const t0 = Math.max(e.r0, e.itemR0 + e.kfT[0]), t1 = Math.min(e.r1, e.itemR0 + e.kfT[1]);
+    if (t1 - t0 >= 0.3) zooms.push({ t0: +t0.toFixed(2), t1: +t1.toFixed(2), scale: +(e.sc1 / e.sc0).toFixed(2), kind: e.sc1 > e.sc0 ? "push_in" : "pull_out", vs: "xml" }); } });
+  return { events: out, zooms, fps, title: txt(seq, "name") };
+}
+async function tsXmlText(t, sig){
+  if (window.RR_XML) return window.RR_XML;                                      /* test hook */
+  if (t.xmlUpload) return t.xmlUpload;
+  const url = sc(t.n, "xml").trim(); if (!url) return null;
+  if (!(await canStream())) throw new Error("this browser can't read MEGA files directly");
+  const node = await megaNode(url), link = parseMegaLink(url);
+  const u = "/mega-stream/" + [link.root, link.key, megaHandle(node), node.name].map(encodeURIComponent).join("/");
+  return new TextDecoder().decode(await tsBytes(u, sig, () => {}));
+}
 async function tsEdlText(t, sig){
   if (window.RR_EDL) return window.RR_EDL;                                      /* test hook */
   if (t.edlUpload) return t.edlUpload;                                          /* an EDL uploaded in the Prompt Testing tab */
@@ -2859,6 +2936,15 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
       let m = s.m;
       if (!m && s.fromEdl){ prog("Matching to source clips: checking an edit point from the EDL…"); const st = await strip(s.t); m = tsZoomAt(st.img, st.thumb); s.m = m; }
       const was = s.kind; s.edl = rel;
+      if (A.fromXml && B.fromXml){                                               /* the editor's own scale settings: a size change between the two edits is a punch, otherwise there is none */
+        const ratio = (B.sc0 || 100) / (A.sc1 || 100);
+        if (rel !== "diff" && Math.abs(Math.log(ratio)) >= Math.log(1.05)){ s.kind = ratio > 1 ? "punch_in" : "punch_out"; s.scale = +(ratio > 1 ? ratio : 1 / ratio).toFixed(2); if (rel === "jump") s.jump = true; }   /* a punch only within the same clip: different footage on each side is a cut, whatever the scale */
+        else {
+          if (!m && s.fromEdl && rel !== "cont"){ const st = await strip(s.t); m = tsZoomAt(st.img, st.thumb); s.m = m; }
+          s.kind = rel === "cont" ? (m && m.same >= 1.5 ? "reframe" : "join") : rel === "jump" ? "jump_cut" : (m && m.same < 4 ? "jump_cut" : "cut");
+        }
+        s.xml = true; if (s.kind !== was) s.edlChanged = was; continue;
+      }
       if (!m){ s.kind = rel === "cont" ? "join" : rel === "jump" ? "jump_cut" : "cut"; continue; }
       const edge = m.scale >= 2.5, dirK = m.dir === "in" ? "punch_in" : "punch_out";
       const strong = !edge && m.zoomErr < 0.3 * m.same && m.scale >= 1.25;
@@ -3075,10 +3161,25 @@ async function tsSourceMap(ctx){
     }
   }));
   if (!srcs.some(Boolean)) throw new Error("none of the source clips could be read in this browser" + (warn.length ? ": " + warn.join("; ") : ""));
-  let edlRows = null;
-  if (ctx.edlText){ const edl = tsParseEDL(ctx.edlText, ctx.fps || 30);
-    if (edl.events.length){ prog("Matching to source clips: checking the EDL against the golden edit…"); edlRows = tsEdlCheck(edl, G, srcs, clips); edlRows.audio = edl.events.filter(e => e.audio); }
-    else warn.push("the EDL had no edits the app could read"); }
+  let edlRows = null, xmlZooms = null, listFrom = "";
+  const edl = ctx.edlText ? tsParseEDL(ctx.edlText, ctx.fps || 30) : null;
+  if (edl && !edl.events.length) warn.push("the EDL had no edits the app could read");
+  if (ctx.xmlText){ const x = tsParseXML(ctx.xmlText);
+    if (x.events.length){
+      prog("Matching to source clips: checking the XML against the golden edit…");
+      edlRows = tsEdlCheck({ events: x.events, fps: x.fps }, G, srcs, clips); listFrom = "xml";
+      /* punched-in edits can't be compared frame for frame with the un-zoomed source; when the rest of the XML is
+         confirmed by the golden edit, their exact source points are trusted too */
+      const chk = edlRows.filter(r => r.status !== "not checked" && r.status !== "too short to check" && Math.abs((r.sc0 || 100) - 100) < 2 && !r.kfT);
+      const okN = chk.filter(r => r.status === "confirmed" || r.status === "consistent").length;
+      const trusted = chk.length ? okN >= 0.5 * chk.length : false;
+      edlRows.forEach(r => { if (trusted && r.status === "contradicted" && (Math.abs((r.sc0 || 100) - 100) >= 2 || r.kfT)){ r.status = "consistent"; r.why = "scaled in the edit, so trusted from the rest of the XML"; } });
+      edlRows.trusted = trusted; if (trusted) xmlZooms = x.zooms;
+      if (!trusted) warn.push("the XML mostly doesn't match the golden edit (it may be from another version of the edit), so it was only used where frames confirm it");
+    } else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : ""));
+  }
+  if (!edlRows && edl && edl.events.length){ prog("Matching to source clips: checking the EDL against the golden edit…"); edlRows = tsEdlCheck(edl, G, srcs, clips); listFrom = "edl"; }
+  if (edlRows) edlRows.audio = edl ? edl.events.filter(e => e.audio) : [];
   const edlOk = r => r && (r.status === "confirmed" || r.status === "consistent");
   const edlAt = t => edlRows && edlRows.find(r => edlOk(r) && t >= r.r0 && t < r.r1);
   /* shots of the golden edit, from the measured cuts */
@@ -3181,8 +3282,8 @@ async function tsSourceMap(ctx){
     }
   }
   const edlSum = edlRows && edlRows.map(r => ({ r0: +r.r0.toFixed(2), r1: +r.r1.toFixed(2), clip: r.clip, s0: +r.s0.toFixed(2), s1: +r.s1.toFixed(2), speed: +r.speed.toFixed(3),
-    muted: !!(edlRows.audio || []).find(a => Math.abs(a.r0 - r.r0) < 0.05 && a.muted), trans: r.trans, transDur: r.transDur, status: r.status, why: r.why }));
-  return { map, shots: shotList, skipped: shown, skipSheets, unused, events, muted: ctx.muted || [], audioNote, warn, edl: edlSum,
+    muted: !!(edlRows.audio || []).find(a => Math.abs(a.r0 - r.r0) < 0.05 && a.muted), trans: r.trans, transDur: r.transDur, status: r.status, why: r.why, scale: r.fromXml ? [+(r.sc0 || 100).toFixed(1), +(r.sc1 || 100).toFixed(1)] : null }));
+  return { map, shots: shotList, skipped: shown, skipSheets, unused, events, muted: ctx.muted || [], audioNote, warn, edl: edlSum, listFrom, xmlZooms,
            names: clips.map(c => clipLabel(stem(c.name))) };
 }
 
@@ -3207,7 +3308,7 @@ async function tsRun(){
   let warn = "", timer = null;
   try {
     /* measuring (frames, shot changes, audio, source map) is kept for this session, so a feedback revision goes straight to Claude */
-    const mKey = key + "|" + gold.url + "|" + V().clips.map(c => c.url).join(",") + "|" + (task.edlUpload ? hashText(task.edlUpload) : sc(task.n, "edl"));
+    const mKey = key + "|" + gold.url + "|" + V().clips.map(c => c.url).join(",") + "|" + (task.edlUpload ? hashText(task.edlUpload) : sc(task.n, "edl")) + "|" + (task.xmlUpload ? hashText(task.xmlUpload) : sc(task.n, "xml"));
     const measure = async () => {
       let warn = "";
       const fr = await tsFrames(gold.url, sig, prog);
@@ -3238,21 +3339,25 @@ async function tsRun(){
       let src = null;
       try { prog("Reading the EDL…"); edlText = await tsEdlText(task, sig); }
       catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The EDL couldn't be read (" + (e.message || e) + "), so only measurements were used."; }
+      let xmlText = null;
+      try { prog("Reading the XML…"); xmlText = await tsXmlText(task, sig); }
+      catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The XML couldn't be read (" + (e.message || e) + "), so it wasn't used."; }
       if (bytes){
-        try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
+        try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, xmlText, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
         catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The source clips couldn't be compared (" + (e.message || e) + "), so speed, takes, left-out parts and added sounds are not measured."; }
       }
-      const srcBody = src && { names: src.names, unused: src.unused, audioNote: src.audioNote, muted: src.muted, edl: src.edl || null, edlMissing: !edlText,
+      const srcBody = src && { names: src.names, unused: src.unused, audioNote: src.audioNote, muted: src.muted, edl: src.edl || null, edlMissing: !edlText && !xmlText, listFrom: src.listFrom || "",
         map: src.map.map(m => ({ g0: +m.g0.toFixed(2), g1: +m.g1.toFixed(2), ok: !!m.ok, clip: m.ok ? src.names[m.ci] : null, s0: m.ok ? +m.s0.toFixed(2) : null, s1: m.ok ? +m.s1.toFixed(2) : null,
           r: m.ok ? +m.r.toFixed(2) : null, still: !!m.still, punch: m.punch, inherited: !!m.inherited, via: m.via || "", why: m.why || "" })),
         skipped: src.skipped.map(s => ({ id: s.id, clip: src.names[s.ci], a: +s.a.toFixed(2), b: +s.b.toFixed(2) })),
         events: src.events.map(e => ({ t0: +e.t0.toFixed(2), t1: +e.t1.toFixed(2), labels: e.labels })) };
       /* slow push-ins and pull-outs inside each shot (measured on the final list of cuts) */
       let zooms = null; const finalShots = ((src && src.shots) || shots || null) && ((src && src.shots) || shots).filter(s => s.kind !== "join");
-      if (finalShots){ const srcAt = src ? tsSrcFrames(src.map, V().clips.slice(), sig) : null;
+      if (src && src.xmlZooms){ zooms = src.xmlZooms; prog("Slow zooms read from the XML's scale keyframes…"); }           /* the editor's own keyframes: exact */
+      else if (finalShots){ const srcAt = src ? tsSrcFrames(src.map, V().clips.slice(), sig) : null;
         try { zooms = await tsShotZooms(gold.url, finalShots, fr.dur, sig, prog, srcAt); } catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "Slow zooms couldn't be measured (" + (e.message || e) + ")."; } finally { if (srcAt) srcAt.close(); } }
       return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [], zooms,
-               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "" })), warn };
+               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "", xml: !!s.xml })), warn };
     };
     let M = tsMeasured.get(mKey);
     if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); tsMeasured.set(mKey, M); }
@@ -3287,12 +3392,29 @@ async function tsRun(){
 $("tsRun").addEventListener("click", tsStart);
 /* Upload EDL button: green when this task has an EDL (a golden_edit_edl link in the sheet, or one uploaded here), red when not */
 function tsEdlBtn(){
-  const b = document.querySelector(".tsedl"); if (!b) return;
+  const x = document.querySelector(".tsxml");
+  if (x){ const up = !!(cur && cur.xmlUpload), link = !!(cur && sc(cur.n, "xml").trim());
+    x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);
+    x.querySelector(".lbl").textContent = up || link ? "XML Found" : "Upload XML";
+    x.title = up ? "XML uploaded for this task. Click to replace it." : link ? "XML found in the sheet's golden_edit_xml column (MEGA). Click to use a different file instead."
+      : "No XML for this task. Click to upload the editor's XML timeline (Premiere / Final Cut XML): punch-ins, slow zooms and speeds are then read exactly."; }
+  const b = document.querySelector(".tsedl:not(.tsxml)"); if (!b) return;
   const up = !!(cur && cur.edlUpload), link = !!(cur && sc(cur.n, "edl").trim());
   b.classList.toggle("has", up || link); b.classList.toggle("none", !!cur && !up && !link);
+  b.querySelector(".lbl").textContent = up || link ? "EDL Found" : "Upload EDL";
   b.title = up ? "EDL uploaded for this task. Click to replace it." : link ? "EDL found in the sheet's golden_edit_edl column (MEGA). Click to use a different file instead."
     : "No EDL for this task: the sheet's golden_edit_edl column is empty. Click to upload one.";
 }
+$("tsXmlIn").addEventListener("change", e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f || !cur) return;
+  const rd = new FileReader();
+  rd.onload = () => { const t = String(rd.result || ""), x = tsParseXML(t);
+    if (x.events.length){ cur.xmlUpload = t; const pn = x.events.filter((ev, i) => i && Math.abs(Math.log((ev.sc0 || 100) / (x.events[i - 1].sc1 || 100))) >= Math.log(1.05)).length;
+      tsStat("XML loaded for this task (" + f.name + ": " + x.events.length + " edits, " + pn + " punch-in/out" + (pn === 1 ? "" : "s") + ", " + x.zooms.length + " slow zoom" + (x.zooms.length === 1 ? "" : "s") + "). The next Retest checks it against the golden edit and uses what it confirms."); }
+    else tsStat("That file doesn't look like an editor's XML timeline (" + (x.error || "no footage edits found") + ").", true);
+    tsEdlBtn(); };
+  rd.readAsText(f);
+});
 $("tsEdlIn").addEventListener("change", e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f || !cur) return;
   const rd = new FileReader();
