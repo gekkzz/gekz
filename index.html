@@ -220,6 +220,7 @@ td.c-view{display:none}
 .btn.manreset{background:var(--fail);border-color:#b23a3b;color:#fff;font-size:13px;padding:5px 12px}
 .empty .emptyact{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px}
 .empty .emptyact .btn{font-size:14px}
+.empty .emptyact.stack{flex-direction:column;align-items:center}
 /* the Manual task stands apart from the sheet's tasks: purple outline on the Task box, purple entry in the menu */
 #taskSel.manual{border-color:#a07ad6;box-shadow:0 0 0 1px #a07ad6;color:#d9c8f5}
 #taskSel option[value="__manual__"]{color:#c5a8f0;font-weight:600}
@@ -1499,7 +1500,7 @@ function clearVids(t){
   t.vids = { clips: [], active: null, gold: null, gen: null };
 }
 function renderClips(){
-  const v = V();
+  const v = V(); if (typeof emptyBtns === "function") emptyBtns();
   $("clipTabs").innerHTML = v.clips.map((c, i) =>
     `<span class="sub${c === v.active ? " on" : ""}"><button class="subbtn" role="tab" aria-selected="${c === v.active}" data-i="${i}" title="${escA(c.name)}">${esc(stem(c.name))}</button></span>`).join("");
   v.clips.forEach(c => { const on = c === v.active; c.host.hidden = !on; if (!on) c.player.pause(); });
@@ -2057,7 +2058,10 @@ function emptyBtns(){
    ["genEmpty", "gen", "upGen", "Upload Generated", "No generated video for this task yet."]].forEach(([id, k, up, label, line]) => {
     const el = $(id); if (!el) return;
     const mega = cur && !cur.manual && st !== "ready" && parseMegaLink(sc(cur.n, k));
-    el.innerHTML = esc(line) + '<div class="emptyact">' + (mega ? '<button class="btn o-cyan megaload" type="button"' + (st !== "idle" ? " disabled" : "") + '>' + esc(MEGA_LABEL[st]) + '</button>' : "")
+    /* Prompt Testing needs the source clips too: until some are loaded, their upload sits above the golden edit's */
+    const needClips = id === "testGoldEmpty" && !V().clips.length;
+    el.innerHTML = esc(line) + '<div class="emptyact' + (needClips ? " stack" : "") + '">' + (mega ? '<button class="btn o-cyan megaload" type="button"' + (st !== "idle" ? " disabled" : "") + '>' + esc(MEGA_LABEL[st]) + '</button>' : "")
+      + (needClips ? '<button class="btn o-green emptyup" type="button" data-up="upSrc">Upload Source Clips</button>' : "")
       + '<button class="btn o-green emptyup" type="button" data-up="' + up + '">' + esc(label) + '</button></div>';
   });
 }
