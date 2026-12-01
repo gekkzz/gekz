@@ -10,7 +10,7 @@
 /* dark theme: a slightly deeper, warmer palette with clearer borders (matched to how Dark Reader showed the app) */
 :root{--bg:#161819;--panel:#1a1d1e;--line:#7c7366;--fg:#e0ddd9;--mut:#aca59a;--pass:#265619;--fail:#620c0d;--btn:#222527;
   color-scheme:dark;scrollbar-color:#9f9f9f #2c2c2c}   /* dark scrollbars and form controls (same greys Dark Reader used) */
-@media (prefers-color-scheme:light){:root{color-scheme:light;scrollbar-color:auto;--bg:#fafafa;--panel:#fff;--line:#dfe1e4;--fg:#1c1e21;--mut:#5f6368;--btn:#eceef0}}
+/* always dark, whatever the computer's own light/dark setting */
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:12px 24px;align-items:center;padding:16px 24px;border-bottom:1px solid var(--line)}
@@ -406,7 +406,7 @@ textarea.notes[hidden],.notesview[hidden]{display:none !important}
 @keyframes rowflash{from{background:rgba(56,139,253,.22)}to{background:transparent}}
 #rubricBox:not(.compact) #body tr.jumped > td,#rubricBox.compact #body tr.jumped{animation:rowflash 1.5s ease-out}
 .scoreV.sc-low{color:#3fb950}.scoreV.sc-mid{color:#d29922}.scoreV.sc-high{color:#f85149}
-@media not all and (prefers-color-scheme:light){
+@media all{   /* the dark theme's extra rules (always on) */
   .sub.on{border-color:#2b963f}
   .btn.o-green,.btn.o-green:hover{border-color:#2b963f}
   .btn.o-blue,.btn.o-blue:hover{border-color:#004e8d}
@@ -652,7 +652,7 @@ td.id{width:64px}
       <div class="tsrow">
         <button class="btn o-cyan" id="csRun">Scan for Pre-Edits</button>
         <button class="btn" id="csStop" hidden>Stop</button>
-        <button class="btn csreset" id="csReset" type="button" title="Clear this task's scan results (the clips stay; use Reset on the Manual task to clear clips)">Reset</button>
+        <button class="btn csreset" id="csReset" type="button" hidden title="Clear this task's scan results (the clips stay; use Reset on the Manual task to clear clips)">Reset</button>
         <span class="tsstat" id="csStat" aria-live="polite">Checks each source clip for signs it was edited before upload: jump cuts, hard cuts, and file details.</span>
       </div>
       <form id="csPw" class="tcpw tspw" hidden><label for="csPwIn">Check password</label><input id="csPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Scan</button></form>
@@ -3974,7 +3974,9 @@ async function csRun(only, full){
       let blob, scan;
       try {
         prog("Opening the file…");
-        blob = await (await fetch(c.url)).blob(); c.size = blob.size;
+        if (c.url.startsWith("blob:")) blob = await (await fetch(c.url, { signal: sig })).blob();
+        else { prog("Reading the clip from MEGA…"); blob = new Blob([await tsBytes(c.url, sig, s => { const m = /(\d+)%/.exec(s); prog("Reading the clip from MEGA… " + (m ? m[1] + "%" : "")); })]); }
+        c.size = blob.size;
         scan = await csWorkerRun(blob, sig, prog, full);
       } catch (e) {
         if (e.name === "AbortError") throw e;
