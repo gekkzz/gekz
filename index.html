@@ -3069,14 +3069,26 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
   const good = vid.filter(r => r.status === "confirmed" || r.status === "consistent");
   if (!good.length || good.length < 0.5 * checkable.length) return;              /* an EDL the golden edit mostly contradicts (another version of the edit) gives no hints */
   const okRow = r => r.status === "confirmed" || r.status === "consistent";
-  let v = null, w = 0, h = 0;
-  const strip = async t => {                                                     /* four frames around the edit point, laid out like the scan's strips */
-    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; await tsWait(v, "loadedmetadata", 60000, sig);
-             const k = 180 / v.videoWidth; w = 180; h = Math.round(v.videoHeight * k); }
+  let v = null, w = 0, h = 0, failed = 0, tried = 0;
+  const drop = () => { if (v){ v.removeAttribute("src"); v.load(); v = null; } };
+  const grab = async t => {                                                      /* four frames around the edit point, laid out like the scan's strips */
+    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.playsInline = true; v.src = url;
+             await tsWait(v, "loadedmetadata", 25000, sig); const k = 180 / v.videoWidth; w = 180; h = Math.round(v.videoHeight * k); }
     const c = document.createElement("canvas"); c.width = 4 * w + 12; c.height = h; const g = c.getContext("2d");
     const at = [-1.5, -0.5, 0.5, 1.5], xs = [0, w, 2 * w + 12, 3 * w + 12];
-    for (let i = 0; i < 4; i++){ v.currentTime = Math.max(0, Math.min(v.duration - 0.02, t + at[i] / fps)); await tsWait(v, "seeked", 30000, sig); g.drawImage(v, xs[i], 0, w, h); }
+    for (let i = 0; i < 4; i++){ v.currentTime = Math.max(0, Math.min(v.duration - 0.02, t + at[i] / fps)); await tsWait(v, "seeked", 12000, sig); g.drawImage(v, xs[i], 0, w, h); }
     return { img: c, thumb: { w: c.width, h } };
+  };
+  let giveUp = false;
+  /* the browser is busy right after reading the source clips: retry once with a fresh player, and if a frame grab still
+     fails, that one cut keeps the type the EDL / XML gives it (the other cuts carry on) */
+  const strip = async t => {
+    tried++;
+    if (!giveUp) for (let attempt = 0; attempt < 2; attempt++){
+      try { return await grab(t); }
+      catch (e) { if (e.name === "AbortError") throw e; drop(); }
+    }
+    giveUp = true; failed++; return null;                                        /* once it can't get frames, don't keep waiting on every cut */
   };
   try {
     for (const s of shotList){
@@ -3086,13 +3098,13 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
       if (Math.abs(A.r1 - B.r0) > 0.1 || !(okRow(A) || okRow(B))) continue;   /* not back to back, or neither side confirmed */
       const same = A.ci === B.ci, gap = B.s0 - A.s1, rel = !same ? "diff" : Math.abs(gap) <= 0.08 ? "cont" : "jump";
       let m = s.m;
-      if (!m && s.fromEdl){ prog("Matching to source clips: checking an edit point from the EDL…"); const st = await strip(s.t); m = tsZoomAt(st.img, st.thumb); s.m = m; }
+      if (!m && s.fromEdl){ prog("Matching to source clips: checking an edit point from the EDL…"); const st = await strip(s.t); if (st){ m = tsZoomAt(st.img, st.thumb); s.m = m; } }
       const was = s.kind; s.edl = rel;
       if (A.fromXml && B.fromXml){                                               /* the editor's own scale settings: a size change between the two edits is a punch, otherwise there is none */
         const ratio = (B.sc0 || 100) / (A.sc1 || 100);
         if (rel !== "diff" && Math.abs(Math.log(ratio)) >= Math.log(1.08)){   /* a few percent is invisible next to hands and objects moving; only a visible punch counts */ s.kind = ratio > 1 ? "punch_in" : "punch_out"; s.scale = +(ratio > 1 ? ratio : 1 / ratio).toFixed(2); if (rel === "jump") s.jump = true; }   /* a punch only within the same clip: different footage on each side is a cut, whatever the scale */
         else {
-          if (!m && s.fromEdl && rel !== "cont"){ const st = await strip(s.t); m = tsZoomAt(st.img, st.thumb); s.m = m; }
+          if (!m && s.fromEdl && rel !== "cont"){ const st = await strip(s.t); if (st){ m = tsZoomAt(st.img, st.thumb); s.m = m; } }
           s.kind = rel === "cont" ? (m && m.same >= 1.5 ? "reframe" : "join") : rel === "jump" ? "jump_cut" : (m && m.same < 4 ? "jump_cut" : "cut");
         }
         s.xml = true; if (s.kind !== was) s.edlChanged = was; continue;
@@ -3106,7 +3118,8 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
       if ((s.kind === "punch_in" || s.kind === "punch_out") && !(s.scale > 1.07)) s.scale = m.scale;
       if (s.kind !== was) s.edlChanged = was;
     }
-  } finally { if (v){ v.removeAttribute("src"); v.load(); } }
+  } finally { drop(); }
+  return { tried, failed };
 }
 /* check each EDL edit against the golden edit: are the frames the EDL predicts the frames that are there? */
 function tsEdlCheck(edl, G, srcs, clips){
@@ -3314,7 +3327,7 @@ async function tsSourceMap(ctx){
     }
   }));
   if (!srcs.some(Boolean)) throw new Error("none of the source clips could be read in this browser" + (warn.length ? ": " + warn.join("; ") : ""));
-  let edlRows = null, xmlZooms = null, xmlTitles = null, listFrom = "", audioClips = [];
+  let edlRows = null, xmlZooms = null, xmlTitles = null, listFrom = "", audioClips = [], grabFailed = false;
   const edl = ctx.edlText ? tsParseEDL(ctx.edlText, ctx.fps || 30) : null;
   if (edl && !edl.events.length) warn.push("the EDL had no edits the app could read");
   if (ctx.xmlText){ const x = tsParseXML(ctx.xmlText);
@@ -3350,7 +3363,9 @@ async function tsSourceMap(ctx){
     });
     edlRows.filter(edlOk).forEach(e => { if (e.r0 > 0.05 && !shotList.some(s => Math.abs(s.t - e.r0) < 0.15)) shotList.push({ t: +e.r0.toFixed(2), kind: "cut", scale: 1, fromEdl: true }); });
     shotList.sort((a, b) => a.t - b.t);
-    try { await tsEdlKinds(shotList, edlRows, gold.url, ctx.fps || 30, sig, prog); } catch (e) { if (e.name === "AbortError") throw e; warn.push("the EDL's cut types couldn't be checked (" + (e.message || e) + ")"); }
+    try { const k = await tsEdlKinds(shotList, edlRows, gold.url, ctx.fps || 30, sig, prog);
+      if (k && k.failed){ grabFailed = true; warn.push(k.failed + " of the " + (listFrom === "xml" ? "XML" : "EDL") + "'s edit points couldn't be grabbed from the golden edit in time, so " + (k.failed === 1 ? "that cut keeps" : "those cuts keep") + " the type the " + (listFrom === "xml" ? "XML" : "EDL") + " gives " + (k.failed === 1 ? "it" : "them") + " (the browser was busy, often from very large source clips; running Retest again retries it, and closing other tabs helps)"); } }
+    catch (e) { if (e.name === "AbortError") throw e; warn.push("the " + (listFrom === "xml" ? "XML" : "EDL") + "'s cut types couldn't be checked (" + (e.message || e) + ")"); }
   }
   const cutT = shotList.map(s => s.t), bounds = [0, ...cutT, G.dur], kindAt = {}; shotList.forEach(s => { kindAt[s.t] = s; });
   const map = [];
@@ -3495,7 +3510,7 @@ async function tsSourceMap(ctx){
   }
   const edlSum = edlRows && edlRows.map(r => ({ r0: +r.r0.toFixed(2), r1: +r.r1.toFixed(2), clip: r.clip, s0: +r.s0.toFixed(2), s1: +r.s1.toFixed(2), speed: +r.speed.toFixed(3),
     muted: !!(edlRows.audio || []).find(a => Math.abs(a.r0 - r.r0) < 0.05 && a.muted), trans: r.trans, transDur: r.transDur, status: r.status, why: r.why, scale: r.fromXml ? [+(r.sc0 || 100).toFixed(1), +(r.sc1 || 100).toFixed(1)] : null }));
-  return { map, shots: shotList, skipped: shown, skipSheets, unused, events, muted: ctx.muted || [], audioNote, warn, edl: edlSum, listFrom, xmlZooms, xmlTitles, rawSpeech, musicBed,
+  return { map, shots: shotList, skipped: shown, skipSheets, unused, events, muted: ctx.muted || [], audioNote, warn, edl: edlSum, listFrom, xmlZooms, xmlTitles, rawSpeech, musicBed, grabFailed,
            names: clips.map(c => clipLabel(stem(c.name))) };
 }
 
@@ -3575,10 +3590,10 @@ async function tsRun(){
       else if (finalShots){ const srcAt = src ? tsSrcFrames(src.map, V().clips.slice(), sig) : null;
         try { zooms = await tsShotZooms(gold.url, finalShots, fr.dur, sig, prog, srcAt); } catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "Slow zooms couldn't be measured (" + (e.message || e) + ")."; } finally { if (srcAt) srcAt.close(); } }
       return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [], zooms,
-               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "", xml: !!s.xml })), warn };
+               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "", xml: !!s.xml })), warn, retry: !!(src && src.grabFailed) };
     };
     let M = tsMeasured.get(mKey);
-    if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); tsMeasured.set(mKey, M); }
+    if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); if (!M.retry) tsMeasured.set(mKey, M); }   /* not kept when a step should be retried */
     warn = M.warn;
     const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut, zooms } = M;
     const t0 = Date.now(); prog("Asking Claude… 0s (usually under two minutes)");
