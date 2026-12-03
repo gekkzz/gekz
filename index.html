@@ -3184,6 +3184,31 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
   } finally { drop(); }
   return { tried, failed };
 }
+/* camera timecode: phone and camera files often carry a start timecode (e.g. 13:45:22:10), and some EDLs give source times
+   in it, which look like hours into a short clip. For each such clip, a few of its shots are found in the clip by their
+   frames; when they agree on one offset (the clip's start timecode), every time for that clip is converted and checked
+   again. Returns the offsets found, by clip index. */
+function tsFixCameraTC(rows, G, srcs, clips, fps){
+  const found = {};
+  const groups = {}; rows.forEach((r, i) => { if (r.ci >= 0 && r.status === "not checked" && /camera timecode/.test(r.why || "")) (groups[r.ci] = groups[r.ci] || []).push(i); });
+  for (const ci of Object.keys(groups).map(Number)){
+    const offs = [];
+    for (const i of groups[ci].slice(0, 6)){
+      const r = rows[i], ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.1 && G.times[k] <= r.r1 - 0.1) ks.push(k);
+      if (ks.length < 3) continue;
+      const m = tsMatchShot(G, ks.length > 20 ? ks.filter((_, q) => q % Math.ceil(ks.length / 20) === 0) : ks, srcs);
+      if (m && m.ok && m.ci === ci) offs.push(r.s0 - (m.sMid - (m.gq - r.r0) * m.r));
+    }
+    if (!offs.length) continue;
+    offs.sort((a, b) => a - b); const med = offs[offs.length >> 1], agree = offs.filter(o => Math.abs(o - med) < 0.15).length;
+    if (agree < Math.min(2, offs.length)) continue;
+    const off = Math.round(med * fps) / fps;                                    /* a whole number of frames */
+    found[ci] = off;
+    const redo = tsEdlCheck({ events: groups[ci].map(i => ({ ...rows[i], s0: rows[i].s0 - off, s1: rows[i].s1 - off })), fps }, G, srcs, clips);
+    groups[ci].forEach((i, q) => { rows[i] = { ...redo[q], idx: rows[i].idx, tcOffset: off }; });
+  }
+  return found;
+}
 /* check each EDL edit against the golden edit: are the frames the EDL predicts the frames that are there? */
 function tsEdlCheck(edl, G, srcs, clips){
   const norm = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");   /* "Clip 4.mp4", "Clip_4.mp4" and "clip-4.MOV" are the same clip */
@@ -3396,7 +3421,7 @@ async function tsSourceMap(ctx){
   if (ctx.xmlText){ const x = tsParseXML(ctx.xmlText);
     if (x.events.length){
       prog("Matching to source clips: checking the XML against the golden edit…");
-      edlRows = tsEdlCheck({ events: x.events, fps: x.fps }, G, srcs, clips); listFrom = "xml";
+      edlRows = tsEdlCheck({ events: x.events, fps: x.fps }, G, srcs, clips); listFrom = "xml"; tsFixCameraTC(edlRows, G, srcs, clips, x.fps);
       /* punched-in edits can't be compared frame for frame with the un-zoomed source; when the rest of the XML is
          confirmed by the golden edit, their exact source points are trusted too */
       const chk = edlRows.filter(r => r.status !== "not checked" && r.status !== "too short to check" && Math.abs((r.sc0 || 100) - 100) < 2 && !r.kfT);
@@ -3408,7 +3433,7 @@ async function tsSourceMap(ctx){
       if (!trusted) warn.push("the XML mostly doesn't match the golden edit (it may be from another version of the edit), so it was only used where frames confirm it");
     } else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : ""));
   }
-  if (!edlRows && edl && edl.events.length){ prog("Matching to source clips: checking the EDL against the golden edit…"); edlRows = tsEdlCheck(edl, G, srcs, clips); listFrom = "edl"; }
+  if (!edlRows && edl && edl.events.length){ prog("Matching to source clips: checking the EDL against the golden edit…"); edlRows = tsEdlCheck(edl, G, srcs, clips); listFrom = "edl"; tsFixCameraTC(edlRows, G, srcs, clips, ctx.fps || 30); }
   if (edlRows) edlRows.audio = edl ? edl.events.filter(e => e.audio) : [];
   if (!audioClips.length && edl) audioClips = edl.events.filter(e => e.audio && /\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(e.clip || "")).map(e => ({ r0: e.r0, r1: e.r1, name: e.clip }));
   const edlOk = r => r && (r.status === "confirmed" || r.status === "consistent");
@@ -4075,7 +4100,7 @@ $("csPw").addEventListener("submit", e => { e.preventDefault(); const v = $("csP
      change at that frame; when the golden edit's cut is a few frames away, that is reported (the shot's length differs);
      a static shot whose cut can't be seen passes as long as its edit points line up;
    - extra cuts: the golden edit must not cut where the file says the shot carries on;
-   - freeze frames must really be still; EDL and XML must agree with each other when both are uploaded.
+   - freeze frames must really be still.
    Only shots the measurements say don't match go to Claude, as golden-edit frames next to the file's source frames. */
 let fcBusy = false, fcCtl = null, fcPending = false, fcCache = null;
 function fcStat(txt, err){ const e = $("fcStat"); e.textContent = txt; e.classList.toggle("err", !!err); }
@@ -4164,24 +4189,37 @@ async function fcRun(){
     const checkFile = (kind, events, fileFps) => {
       const ev = fcNtsc(events.filter(e => e.video !== false), gfps).sort((a, b) => a.r0 - b.r0);
       const rows = tsEdlCheck({ events: ev, fps: fileFps }, G, srcs, clips);
+      const tcFix = tsFixCameraTC(rows, G, srcs, clips, gfps);
       const res = { kind, n: rows.length, issues: [], notes: [], shots: { ok: 0, still: 0, scaled: 0, bad: 0, unsure: 0 }, cuts: { expected: 0, exact: 0, hidden: 0, off: 0 } };
       const issue = (o) => res.issues.push(o);
       /* length */
       const end = Math.max(...ev.map(e => e.r1)), dl = end - gdur;
       res.len = { file: end, gold: gdur, ok: Math.abs(dl) <= 2.5 / gfps + 0.02 };
       if (!res.len.ok) issue({ t: Math.min(end, gdur), type: "length", sev: "high", label: "Length", text: "The file's timeline is " + fcFmt(end) + " long but the golden edit is " + fcFmt(gdur) + " (" + (dl > 0 ? "+" : "") + dl.toFixed(2) + " s)." });
-      /* clips named in the file */
-      const missing = [...new Set(rows.filter(r => r.ci < 0).map(r => r.clip || "(unnamed)"))];
-      res.missing = missing;
-      missing.forEach(n => issue({ t: (rows.find(r => r.clip === n) || {}).r0 || 0, type: "clip", sev: "high", label: "Clip not in task", text: "The file uses \"" + n + "\", which isn't one of this task's source clips (" + clips.map(c => stem(c.name)).join(", ") + ")." }));
+      /* clips named in the file: a named clip that isn't one of the task's clips is a real problem. An entry with no clip
+         name is something the editor generated (black filler, a title, a colour matte, a graphic): listed, not counted */
+      rows.forEach((r, i) => { r.idx = i + 1; });
+      const named = rows.filter(r => r.ci < 0 && (r.clip || "").trim()), unnamed = rows.filter(r => r.ci < 0 && !(r.clip || "").trim());
+      const missing = [...new Set(named.map(r => r.clip.trim()))];
+      res.missing = missing; res.unnamed = unnamed.length;
+      missing.forEach(n => { const use = named.filter(r => r.clip.trim() === n);
+        issue({ t: use[0].r0, type: "clip", sev: "high", label: "Clip not in task", text: "The file uses \"" + n + "\" for shot" + (use.length === 1 ? " " : "s ") + use.map(r => r.idx + " (" + fcFmt(r.r0) + "-" + fcFmt(r.r1) + ")").join(", ") + ", but that isn't one of this task's source clips (" + clips.map(c => stem(c.name)).join(", ") + "). Check the clip was uploaded, or that the file is for this task." }); });
+      unnamed.forEach(r => {
+        const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.1 && G.times[k] <= r.r1 - 0.1) ks.push(k);
+        const m = ks.length >= 3 ? tsMatchShot(G, ks.length > 20 ? ks.filter((_, q) => q % Math.ceil(ks.length / 20) === 0) : ks, srcs) : null;
+        const what = /^(BL|BLK|BLACK)$/i.test(r.reel || "") ? "black filler (reel " + r.reel + ")" : "no clip name" + (r.reel ? " (reel " + r.reel + (r.effect ? ", effect " + r.effect : "") + ")" : "");
+        const start = m ? m.sMid - (m.gq - r.r0) * m.r : null;
+        res.notes.push("Shot " + r.idx + " (" + fcFmt(r.r0) + "-" + fcFmt(r.r1) + ") has " + what + " in the " + kind + (m && m.ok
+          ? ", but the golden edit shows " + stem(clips[m.ci].name) + " at " + fcFmt(start) + " there, so the " + kind + " leaves that clip unnamed."
+          : ": usually a title, graphic, colour matte or black filler the editor made, so it isn't checked against the source clips."));
+      });
       /* each shot against its source */
       rows.forEach((r, i) => {
-        r.idx = i + 1;
         if (r.ci < 0) return;
         const scaled = (r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT;
         if (r.status === "confirmed"){ res.shots.ok++; return; }
         if (r.status === "consistent"){ res.shots.still++; return; }
-        if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; return; }
+        if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; r.unsureWhy = r.status === "too short to check" ? "only " + (r.r1 - r.r0).toFixed(2) + " s long, too short to compare" : /camera timecode/.test(r.why || "") ? "its source times are beyond the clip's length and couldn't be matched as camera timecode" : (r.why || "couldn't be read"); return; }
         if (scaled){ res.shots.scaled++; return; }                                 /* zoomed in the edit: frame-for-frame comparison doesn't apply; its cut points still do */
         /* contradicted: where does this part of the golden edit really come from? */
         const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.1 && G.times[k] <= r.r1 - 0.1) ks.push(k);
@@ -4197,6 +4235,9 @@ async function fcRun(){
         r.found = found; r.alt = alt; r.m = m; r.start = start;
         res.doubt = (res.doubt || []).concat(r);
       });
+      Object.keys(tcFix).forEach(ci => { const o = tcFix[ci], hh = Math.floor(o / 3600), mm = Math.floor(o / 60) % 60, ss = Math.floor(o) % 60, ff = Math.round((o - Math.floor(o)) * gfps);
+        res.notes.push("The " + kind + " gives " + stem(clips[ci].name) + "'s times in its camera timecode (the clip starts at " + [hh, mm, ss, ff].map(x => String(x).padStart(2, "0")).join(":") + "); converted automatically and checked."); });
+      { const u = rows.filter(r => r.unsureWhy); if (u.length) res.notes.push("Not compared frame for frame: " + u.map(r => "shot " + r.idx + " (" + fcFmt(r.r0) + ", " + r.unsureWhy + ")").join("; ") + ". Their cut points are still checked."); }
       /* sound: in a static shot the pictures a few seconds apart look alike, but what's said doesn't. The golden edit's
          loudness pattern over the shot is compared with the clip's at the moment the file names; when it doesn't match,
          the clip is searched for where that sound really is. Flagged only when it clearly matches somewhere else
@@ -4257,29 +4298,14 @@ async function fcRun(){
     if (xmlText){ const x = tsParseXML(xmlText); if (x.events.length) files.push(checkFile("XML", x.events, x.fps)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
     if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps))); else warn.push("the EDL had no edits the app could read"); }
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
-    /* EDL and XML against each other */
-    let cross = null;
-    if (files.length === 2){
-      const X = files[0].rows, E = files[1].rows, diffs = [], fr = 1.5 / gfps;
-      if (X.length !== E.length) diffs.push("The XML has " + X.length + " shots and the EDL has " + E.length + ".");
-      for (let i = 0; i < Math.min(X.length, E.length) && diffs.length < 8; i++){
-        const a = X[i], b = E[i], what = [];
-        if (Math.abs(a.r0 - b.r0) > fr || Math.abs(a.r1 - b.r1) > fr) what.push("its timing (" + fcFmt(a.r0) + "-" + fcFmt(a.r1) + " vs " + fcFmt(b.r0) + "-" + fcFmt(b.r1) + ")");
-        if (fcNorm(a.clip) !== fcNorm(b.clip)) what.push("its clip (" + stem(a.clip) + " vs " + stem(b.clip) + ")");
-        else if (Math.abs(a.s0 - b.s0) > 2 / gfps) what.push("its source in-point (" + fcFmt(a.s0) + " vs " + fcFmt(b.s0) + ")");
-        if (Math.abs(a.speed - b.speed) > 0.03 * Math.max(a.speed, 0.1)) what.push("its speed (" + a.speed.toFixed(2) + "x vs " + b.speed.toFixed(2) + "x)");
-        if (what.length) diffs.push("Shot " + (i + 1) + " differs in " + what.join(", ") + ".");
-      }
-      cross = { ok: !diffs.length, diffs };
-    }
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
     files.forEach(f => { delete f.doubt; });
-    return { files, cross, warn, gdur, aspect };
+    return { files, warn, gdur, aspect };
     };
     let M;
     if (fcCache && fcCache.key === key) M = structuredClone(fcCache.M);
     else { M = await measureAll(); fcCache = { key, M: structuredClone(M) }; }
-    const { files, cross, warn, gdur, aspect } = M;
+    const { files, warn, gdur, aspect } = M;
     const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
     /* Claude looks at the doubtful shots: golden-edit frames next to the file's source frames */
     const doubt = []; files.forEach(f => f.rows.filter(r => r.doubt).forEach(r => doubt.push({ f, r })));
@@ -4353,7 +4379,7 @@ async function fcRun(){
       const bad = f.missing.length >= Math.max(1, Math.ceil(0.5 * new Set(f.rows.map(r => r.clip)).size)) || !f.len.ok && Math.abs(f.len.file - f.len.gold) > 1 || f.shots.bad > Math.max(2, 0.3 * f.n) || f.cuts.off > Math.max(2, 0.3 * f.cuts.expected);
       f.verdict = checked < 0.5 * f.n && !high ? "unsure" : bad ? "bad" : high === 0 ? "ok" : "mostly";
     });
-    task.fcRes = { at: Date.now(), files, cross, warn, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
+    task.fcRes = { at: Date.now(), files, warn, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
     if (mine()){ fcRender(); fcStat("Done. Click a time to play that moment in the golden edit."); }
   } catch (e) {
     if (e.name === "AbortError"){ if (mine()) fcStat("Stopped."); }
@@ -4372,8 +4398,8 @@ function fcRender(){
     const [cls, word] = V2[f.verdict], s = f.shots, c = f.cuts;
     const facts = [
       li(f.len.ok ? "ok" : "bad", "Length: " + fcFmt(f.len.file) + (f.len.ok ? ", same as the golden edit" : " vs the golden edit's " + fcFmt(f.len.gold))),
-      li(f.missing.length ? "bad" : "ok", f.missing.length ? f.missing.length + " clip name" + (f.missing.length === 1 ? "" : "s") + " not found among this task's clips" : "All clips it names are this task's clips"),
-      li(s.bad ? "bad" : (s.unsure ? "warn" : "ok"), "Shots: " + (s.ok + s.still + s.scaled) + " of " + f.n + " match their source" + (s.still || s.scaled ? " (" + [s.ok ? s.ok + " frame for frame" : "", s.still ? s.still + " static, matched by length" : "", s.scaled ? s.scaled + " zoomed in the edit, matched by cut points" : ""].filter(Boolean).join(", ") + ")" : "") + (s.bad ? "; " + s.bad + " don't" : "") + (s.unsure ? "; " + s.unsure + " couldn't be checked" : "")),
+      li(f.missing.length ? "bad" : "ok", (f.missing.length ? f.missing.length + " clip name" + (f.missing.length === 1 ? "" : "s") + " not found among this task's clips: " + f.missing.map(n => "\"" + esc(n) + "\"").join(", ") : "All clips it names are this task's clips") + (f.unnamed ? " (" + f.unnamed + " entr" + (f.unnamed === 1 ? "y has" : "ies have") + " no clip name: see Notes)" : "")),
+      li(s.bad ? "bad" : (s.unsure ? "warn" : "ok"), "Shots: " + (s.ok + s.still + s.scaled) + " of " + f.n + " match their source" + (s.still || s.scaled ? " (" + [s.ok ? s.ok + " frame for frame" : "", s.still ? s.still + " static, matched by length" : "", s.scaled ? s.scaled + " zoomed in the edit, matched by cut points" : ""].filter(Boolean).join(", ") + ")" : "") + (s.bad ? "; " + s.bad + " don't" : "") + (s.unsure ? "; " + s.unsure + " too short or unreadable to compare (see Notes)" : "") + (f.unnamed ? "; " + f.unnamed + " with no clip name" : "") + (f.missing.length ? "; " + (f.n - s.ok - s.still - s.scaled - s.bad - s.unsure - f.unnamed) + " using a clip not in the task" : "")),
       li(c.off ? "bad" : "ok", "Cut points: " + (c.exact + c.hidden) + " of " + c.expected + " line up exactly" + (c.hidden ? " (" + c.hidden + " between near-identical frames)" : "") + (c.off ? "; " + c.off + " off by a few frames" : ""))
     ];
     if (f.audio && f.audio.ok + f.audio.off) facts.push(li(f.audio.off ? "bad" : "ok", "Sound: " + f.audio.ok + " shot" + (f.audio.ok === 1 ? "" : "s") + " confirmed by what's heard" + (f.audio.off ? "; " + f.audio.off + " heard at a different moment of the clip" : "")));
@@ -4383,8 +4409,6 @@ function fcRender(){
       + (f.notes.length ? '<details class="csmeta"><summary>Notes (' + f.notes.length + ")</summary><ul>" + f.notes.map(n => "<li>" + esc(n) + "</li>").join("") + "</ul></details>" : "") + "</div>";
   };
   let h = R.files.map(card).join("");
-  if (R.cross) h += '<div class="cscard"><div class="cshead"><span class="csname">EDL vs XML</span><span class="csbadge ' + (R.cross.ok ? "raw" : "pre_edited") + '">' + (R.cross.ok ? "Agree" : "Disagree") + "</span></div>"
-    + (R.cross.ok ? '<p class="cssum">Both files list the same shots, timings, clips and speeds.</p>' : '<ul class="fcfacts">' + R.cross.diffs.map(d => li("bad", esc(d))).join("") + "</ul>") + "</div>";
   if (R.warn.length || R.claude) h += '<p class="fcnote">' + [R.warn.length ? "Note: " + esc(R.warn.join("; ")) + "." : "", R.claude ? esc(R.claude.model + " looked at the doubtful shots · ≈ $" + (R.claude.cost_usd || 0).toFixed(3)) : "", "Checked " + new Date(R.at).toLocaleString() + "."].filter(Boolean).join(" ") + "</p>";
   out.innerHTML = h;
 }
