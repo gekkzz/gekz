@@ -4455,7 +4455,7 @@ async function fcRun(){
           else { const L = (r.r1 - r.r0) * Math.abs(e.speed || 1), b = one({ ...e, s0: e.s0 + L, speed: -Math.abs(e.speed || 1) });
             if (good(b)){ fx.push({ type: "rev", t0: r.r0, t1: r.r1, ok: false, found: true, row: r }); r.revFound = true; } }
         }
-        if ((r.rot && Math.abs(r.rot) > 1) || r.pos) fx.push({ type: "moved", t0: r.r0, t1: r.r1, ok: null, row: r, rot: r.rot, pos: r.pos });
+        if ((r.rot && Math.abs(r.rot) > 1) || r.pos) fx.push({ type: "moved", t0: r.r0, t1: r.r1, ok: null, row: r, rot: r.rot, pos: r.pos, sc: r.sc0 || 100, kf: !!r.kfT });
       });
       const tcFix = tsFixCameraTC(rows, G, srcs, clips, gfps);
       const res = { kind, n: rows.filter(r => !r.gen).length, trans: trs.map(t => { const j = fIdx(t.r0), b = fIdx(t.r1); let hard = false;
@@ -4762,7 +4762,10 @@ async function fcRun(){
       if (x.type === "rev"){ x.label = "reversed"; if (x.ok === true) f.notes.push(sh + " plays backwards, as the " + f.kind + " says.");
         else if (x.ok === false && !x.found) f.issues.push({ t: x.t0, type: "rev", sev: "high", label: "Not reversed", text: sh + ": the " + f.kind + " plays this shot backwards, but the golden edit plays it forwards." });
         else if (x.ok === null) f.notes.push(sh + ": the " + f.kind + " plays this shot backwards; the golden edit couldn't confirm the direction."); }
-      if (x.type === "moved"){ x.label = (x.rot && Math.abs(x.rot) > 1 ? "rotated " + Math.round(x.rot) + "\u00b0" : "") + (x.pos ? (x.rot && Math.abs(x.rot) > 1 ? ", " : "") + "moved off-centre" : "");
+      if (x.type === "moved"){
+        /* a reframe: the shot is positioned (and usually zoomed) once for its whole length, not a move during the shot */
+        const dir = x.pos && f.fmt === "fcpxml" ? [Math.abs(x.pos.y) > 0.02 ? (x.pos.y < 0 ? "down" : "up") : "", Math.abs(x.pos.x) > 0.02 ? (x.pos.x < 0 ? "left" : "right") : ""].filter(Boolean).join(" and ") : "";
+        x.label = (x.pos ? "reframed (" + (Math.abs(x.sc - 100) >= 2 ? "zoomed to " + Math.round(x.sc) + "% and " : "") + "shifted" + (dir ? " " + dir : "") + (x.kf ? ")" : ", held still for the whole shot)") : "") + (x.rot && Math.abs(x.rot) > 1 ? (x.pos ? ", " : "") + "rotated " + Math.round(x.rot) + "\u00b0" : "");
         if (x.rot && Math.abs(x.rot) > 3) f.notes.push(sh + " is " + x.label + " in the " + f.kind + ": compared by its cut points rather than frame for frame."); }   /* the rest are checked with the zooms below */
     }
     /* first, without Claude: grab the golden edit's frames and the file's source frames for each doubtful shot and
@@ -4924,7 +4927,7 @@ function fcRender(){
       facts.push(li(bad ? "bad" : un || more || (fd && f.kind === "XML") ? "warn" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
     if (f.speed && f.speed.changed + f.speed.bad){ const S = f.speed, sp = [...new Set(S.list.map(x => x.toFixed(2).replace(/\.?0+$/, "") + "x"))].sort((a, b) => parseFloat(a) - parseFloat(b)).join(", ");
       facts.push(li(S.bad ? "bad" : S.unsure ? "warn" : "ok", "Speed: " + S.changed + " shot" + (S.changed === 1 ? "" : "s") + " sped up or slowed down (" + sp + "): " + [S.ok ? S.ok + " confirmed by the golden edit's motion" : "", S.unsure ? S.unsure + " can't be told (the picture barely moves, or the shot is too short)" : "", S.bad ? S.bad + " at a different speed in the golden edit" : ""].filter(Boolean).join("; "))); }
-    if ((f.fx || []).length){ const X = f.fx, cnt = {}; X.forEach(x => { const k = { gen: "generated", title: "text", image: "image", pip: "picture-in-picture", flip: "mirrored", rev: "reversed", moved: "rotated / moved" }[x.type]; cnt[k] = (cnt[k] || 0) + 1; });
+    if ((f.fx || []).length){ const X = f.fx, cnt = {}; X.forEach(x => { const k = { gen: "generated", title: "text", image: "image", pip: "picture-in-picture", flip: "mirrored", rev: "reversed", moved: "reframed" }[x.type]; cnt[k] = (cnt[k] || 0) + 1; });
       const seen = X.filter(x => x.ok === true).length, no = X.filter(x => x.ok === false).length, un = X.length - seen - no;
       facts.push(li(no ? "bad" : un ? "warn" : "ok", "Effects: " + X.length + " (" + Object.entries(cnt).map(([k, n]) => n + " " + k).join(", ") + ")" + (seen === X.length ? ", all seen in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (un ? "; " + un + " not checked or can't be told (see Notes)" : "")))); }
     if (f.audio && f.audio.ok + f.audio.off) facts.push(li(f.audio.off ? "bad" : "ok", "Sound: " + f.audio.ok + " shot" + (f.audio.ok === 1 ? "" : "s") + " confirmed by what's heard" + (f.audio.off ? "; " + f.audio.off + " heard at a different moment of the clip" : "")));
