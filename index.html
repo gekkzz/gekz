@@ -70,6 +70,17 @@ td.id textarea{color:#d4a72c;font-weight:600}
 .tabgrp.review{border-color:#1fb5c9}      /* reviewing the task: cyan */
 .tabgrp.testing{border-color:#e0569f}     /* the testing tools: magenta */
 .tabgrp .tab{padding:6px 13px}
+/* File Check */
+.fcstat{display:block;margin:-4px 0 12px}
+#fcOut{display:flex;flex-direction:column;gap:12px}
+.fcfacts{list-style:none;margin:0 0 8px;padding:0;display:flex;flex-direction:column;gap:3px}
+.fcfacts li{padding-left:22px;position:relative}
+.fcfacts li::before{position:absolute;left:0;font-weight:700}
+.fcfacts li.ok::before{content:"\2713";color:#3fb950}
+.fcfacts li.bad::before{content:"\2717";color:#e5534b}
+.fcfacts li.warn::before{content:"!";color:#d4a72c;left:5px}
+.cstag.bad{color:#e5534b}.cstag.warn{color:#d4a72c}.cstag.ok{color:#3fb950}
+.fcnote{font-size:13px;color:var(--mut);margin:4px 0 0}
 .tabbreak{flex-basis:100%;height:0}
 .tab{all:unset;cursor:pointer;padding:8px 14px;border-radius:8px;font-weight:600;font-size:15px;color:var(--mut)}
 .tab:hover{color:var(--fg)}
@@ -221,7 +232,7 @@ td.c-view{display:none}
 .csfoot{font-size:12px;color:var(--mut);margin-top:4px}
 .csre{margin-left:auto;padding:3px 10px !important;font-size:12px !important;min-height:0 !important;height:auto !important}
 .tab[hidden]{display:none !important}
-#megaBtn[hidden],#manReset[hidden]{display:none !important}
+#megaBtn[hidden],#manReset[hidden],#fcStop[hidden],#fcPw[hidden]{display:none !important}
 .btn.manreset{background:var(--fail);border-color:#b23a3b;color:#fff;font-size:13px;padding:5px 12px}
 .empty .emptyact{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px}
 .empty .emptyact .btn{font-size:14px}
@@ -523,6 +534,7 @@ td.id{width:64px}
     </div>
     <div class="tabgrp testing" role="presentation">
       <button class="tab" role="tab" aria-selected="false" data-tab="test">Prompt Testing</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="files">EDL/XML Check</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="clips">Clips Testing</button>
     </div>
   </nav>
@@ -637,6 +649,24 @@ td.id{width:64px}
         </div>
         <div class="tsinfo" id="tsInfo"></div>
       </div>
+    </div>
+  </div>
+</section>
+
+<section id="p-files" hidden>
+  <div class="split">
+    <div class="stage" id="fcVid"><div id="fcGoldStage"></div>
+      <div class="empty" id="fcGoldEmpty">No golden edit for this task yet.</div></div>
+    <div class="pcol ccol">
+      <div class="tsrow">
+        <button class="btn o-cyan" id="fcRun">Check Files</button>
+        <button class="btn" id="fcStop" hidden>Stop</button>
+        <label class="btn tsedl" tabindex="0"><span class="lbl">Upload EDL</span><input id="fcEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
+        <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
+      </div>
+      <span class="tsstat fcstat" id="fcStat" aria-live="polite">Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.</span>
+      <form id="fcPw" class="tcpw tspw" hidden><label for="fcPwIn">Check password</label><input id="fcPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Check Files</button></form>
+      <div id="fcOut"></div>
     </div>
   </div>
 </section>
@@ -957,6 +987,7 @@ function selectTask(t){
   cur = t;
   csRes = (cur || NOTASK).csRes || ((cur || NOTASK).csRes = {});
   if (curTab === "clips") setTimeout(() => csRenderClips(), 0);                 /* redraw the findings for this task */
+  if (typeof fcRender === "function"){ fcRender(); if (!fcBusy) fcStat(FC_IDLE); }
   loadTexts();
   showVids(cur || NOTASK);
   tcReset(); megaHide(); tsLoad();
@@ -984,7 +1015,7 @@ $("manReset").addEventListener("click", () => {
   if (tsBusy && tsTask === MANUAL && tsCtl) tsCtl.abort();
   stopHold(); clearVids(MANUAL);
   MANUAL.text = {}; MANUAL.rows = []; MANUAL.undo = []; MANUAL.extra = { I: [], E: [] };
-  delete MANUAL.edlUpload; delete MANUAL.xmlUpload; delete MANUAL.tsRec;
+  delete MANUAL.edlUpload; delete MANUAL.xmlUpload; delete MANUAL.tsRec; delete MANUAL.fcRes; fcRender();
   Object.keys(csRes).forEach(k => delete csRes[k]);
   for (const k of [...tsMeasured.keys()]) if (k.startsWith(MANUAL.key + "|")) tsMeasured.delete(k);
   loadTexts(); showVids(MANUAL); placeVids(); draw(); updUndo(); tsLoad(); setMegaBtn(); csRenderClips();
@@ -1201,10 +1232,10 @@ document.querySelectorAll("label.btn").forEach(l => l.addEventListener("keydown"
 }));
 
 /* ---------- tabs ---------- */
-const panes = { rubric: $("p-rubric"), prompt: $("p-prompt"), test: $("p-test"), clips: $("p-clips"), src: $("p-src"), gold: $("p-gold"), gen: $("p-gen"), multi: $("p-multi"), verdicts: $("p-verdicts"), sbs: $("p-sbs"), tri: $("p-tri") };
+const panes = { rubric: $("p-rubric"), prompt: $("p-prompt"), test: $("p-test"), clips: $("p-clips"), files: $("p-files"), src: $("p-src"), gold: $("p-gold"), gen: $("p-gen"), multi: $("p-multi"), verdicts: $("p-verdicts"), sbs: $("p-sbs"), tri: $("p-tri") };
 let curTab = "rubric";
 const rubricBox = $("rubricBox");
-const slots = { rubric: $("p-rubric"), prompt: $("slotPrompt"), src: $("slotSrc"), gold: $("slotGold"), gen: $("slotGen"), multi: $("rubricPark"), test: $("rubricPark"), clips: $("rubricPark"), verdicts: $("rubricPark"), sbs: $("rubricPark"), tri: $("rubricPark") };   /* Multi-Take and Verdicts have no rubric beside them */
+const slots = { rubric: $("p-rubric"), prompt: $("slotPrompt"), src: $("slotSrc"), gold: $("slotGold"), gen: $("slotGen"), multi: $("rubricPark"), test: $("rubricPark"), clips: $("rubricPark"), files: $("rubricPark"), verdicts: $("rubricPark"), sbs: $("rubricPark"), tri: $("rubricPark") };   /* Multi-Take and Verdicts have no rubric beside them */
 /* keep the rubric at the same row when switching tabs (see the live app for the reasoning) */
 const winMode = t => t === "rubric" || window.innerWidth <= 960;
 const rowEls = () => [...document.querySelectorAll("#body tr")];
@@ -1744,7 +1775,7 @@ function tsStep(dir){
 /* ---------- keyboard ---------- */
 const SKIP = 5, HOLD_DELAY = 350, HOLD_EVERY = 200;
 const KEYDIR = { a: -1, arrowleft: -1, d: 1, arrowright: 1 };
-const activePlayer = () => { const v = V(); return curTab === "clips" ? (v.active && v.active.player) : curTab === "src" ? (v.active && v.active.player) : (curTab === "gold" || curTab === "gen") ? (v[curTab] && v[curTab].player) : curTab === "test" ? (v.gold && v.gold.player) : isView(curTab) ? sbsFocusPlayer() : null; };
+const activePlayer = () => { const v = V(); return curTab === "clips" ? (v.active && v.active.player) : curTab === "src" ? (v.active && v.active.player) : (curTab === "gold" || curTab === "gen") ? (v[curTab] && v[curTab].player) : (curTab === "test" || curTab === "files") ? (v.gold && v.gold.player) : isView(curTab) ? sbsFocusPlayer() : null; };
 const typing = el => !!el && (/^(TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable ||
   (el.tagName === "INPUT" && !el.classList.contains("seek")));
 let hold = null;
@@ -2076,12 +2107,12 @@ const MEGA_LABEL = { idle: "Load videos from MEGA", loading: "Loading Videos..."
 /* the empty golden edit / generated areas offer the upload (and the MEGA load, when the sheet links one) right there */
 function emptyBtns(){
   const st = (cur && cur.mega) || "idle";
-  [["testGoldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."], ["goldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."],
+  [["testGoldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."], ["fcGoldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."], ["goldEmpty", "gold", "upGold", "Upload Golden Edit", "No golden edit for this task yet."],
    ["genEmpty", "gen", "upGen", "Upload Generated", "No generated video for this task yet."]].forEach(([id, k, up, label, line]) => {
     const el = $(id); if (!el) return;
     const mega = cur && !cur.manual && st !== "ready" && parseMegaLink(sc(cur.n, k));
     /* Prompt Testing needs the source clips too: until some are loaded, their upload sits above the golden edit's */
-    const needClips = id === "testGoldEmpty" && !V().clips.length;
+    const needClips = (id === "testGoldEmpty" || id === "fcGoldEmpty") && !V().clips.length;
     el.innerHTML = esc(line) + '<div class="emptyact' + (needClips ? " stack" : "") + '">' + (mega ? '<button class="btn o-cyan megaload" type="button"' + (st !== "idle" ? " disabled" : "") + '>' + esc(MEGA_LABEL[st]) + '</button>' : "")
       + (needClips ? '<button class="btn o-green emptyup" type="button" data-up="upSrc">Upload Source Clips</button>' : "")
       + '<button class="btn o-green emptyup" type="button" data-up="' + up + '">' + esc(label) + '</button></div>';
@@ -3658,21 +3689,20 @@ async function tsRun(){
 $("tsRun").addEventListener("click", tsStart);
 /* Upload EDL button: green when this task has an EDL (a golden_edit_edl link in the sheet, or one uploaded here), red when not */
 function tsEdlBtn(){
-  const x = document.querySelector(".tsxml");
-  if (x){ const up = !!(cur && cur.xmlUpload), link = !!(cur && sc(cur.n, "xml").trim());
+  document.querySelectorAll(".tsxml").forEach(x => { const up = !!(cur && cur.xmlUpload), link = !!(cur && sc(cur.n, "xml").trim());
     x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);
     x.querySelector(".lbl").textContent = up || link ? "XML Found" : "Upload XML";
     x.title = up ? "XML uploaded for this task. Click to replace it." : link ? "XML found in the sheet's golden_edit_xml column (MEGA). Click to use a different file instead."
-      : "No XML for this task. Click to upload the editor's XML timeline (Premiere / Final Cut XML): punch-ins, slow zooms and speeds are then read exactly."; }
-  const b = document.querySelector(".tsedl:not(.tsxml)"); if (!b) return;
+      : "No XML for this task. Click to upload the editor's XML timeline (Premiere / Final Cut XML): punch-ins, slow zooms and speeds are then read exactly."; });
+  document.querySelectorAll(".tsedl:not(.tsxml)").forEach(b => {
   const up = !!(cur && cur.edlUpload), link = !!(cur && sc(cur.n, "edl").trim());
   b.classList.toggle("has", up || link); b.classList.toggle("none", !!cur && !up && !link);
   b.querySelector(".lbl").textContent = up || link ? "EDL Found" : "Upload EDL";
   b.title = up ? "EDL uploaded for this task. Click to replace it." : link ? "EDL found in the sheet's golden_edit_edl column (MEGA). Click to use a different file instead."
-    : "No EDL for this task: the sheet's golden_edit_edl column is empty. Click to upload one.";
+    : "No EDL for this task: the sheet's golden_edit_edl column is empty. Click to upload one."; });
 }
 /* Upload EDL / Upload XML: plain files or zips. A zip holding both loads both, whichever button was used. */
-async function tsEditUpload(e, want){
+async function tsEditUpload(e, want, stat = tsStat){
   const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f || !cur) return;
   const t = cur;
   try {
@@ -3682,13 +3712,15 @@ async function tsEditUpload(e, want){
       msg.push("XML (" + r.xml.name + ": " + x.events.length + " edits, " + pn + " punch-in/out" + (pn === 1 ? "" : "s") + ", " + x.zooms.length + " slow zoom" + (x.zooms.length === 1 ? "" : "s") + ")"); }
     if (r.edl){ t.edlUpload = r.edl.text; msg.push("EDL (" + r.edl.name + ", " + tsParseEDL(r.edl.text, 30).events.length + " edit lines)"); }
     if (cur !== t) return;
-    if (!msg.length) tsStat((r.zipped ? "No EDL or XML timeline found in that zip (" + r.count + " file" + (r.count === 1 ? "" : "s") + " inside)." : want === "xml" ? "That file doesn't look like an editor's XML timeline." : "That file doesn't look like an EDL (no edits found)."), true);
-    else tsStat(msg.join(" and ") + " loaded for this task" + (r.zipped ? " from the zip" : "") + ". The next prompt build checks " + (msg.length > 1 ? "them" : "it") + " against the golden edit and uses what it confirms."
+    if (!msg.length) stat((r.zipped ? "No EDL or XML timeline found in that zip (" + r.count + " file" + (r.count === 1 ? "" : "s") + " inside)." : want === "xml" ? "That file doesn't look like an editor's XML timeline." : "That file doesn't look like an EDL (no edits found)."), true);
+    else stat(msg.join(" and ") + " loaded for this task" + (r.zipped ? " from the zip" : "") + (stat === tsStat ? ". The next prompt build checks " + (msg.length > 1 ? "them" : "it") + " against the golden edit and uses what it confirms." : ". Press Check Files to check " + (msg.length > 1 ? "them" : "it") + " against the golden edit.")
       + (want === "xml" && !r.xml ? " (No XML was in it.)" : want === "edl" && !r.edl ? " (No EDL was in it.)" : ""));
-  } catch (err) { if (cur === t) tsStat("That file couldn't be read (" + (err.message || err) + ").", true); }
+  } catch (err) { if (cur === t) stat("That file couldn't be read (" + (err.message || err) + ").", true); }
   tsEdlBtn();
 }
 $("tsXmlIn").addEventListener("change", e => tsEditUpload(e, "xml"));
+$("fcXmlIn").addEventListener("change", e => tsEditUpload(e, "xml", fcStat));
+$("fcEdlIn").addEventListener("change", e => tsEditUpload(e, "edl", fcStat));
 $("tsEdlIn").addEventListener("change", e => tsEditUpload(e, "edl"));
 /* the feedback line: Enter runs Retest; an unsent draft is kept per task */
 $("tsFb").addEventListener("keydown", e => { if (e.key === "Enter"){ e.preventDefault(); tsStart(); } });
@@ -3703,7 +3735,7 @@ $("tsPw").addEventListener("submit", e => { e.preventDefault(); const v = $("tsP
    file details go to /api/clips, where Claude sorts real cuts from false alarms.
    The tab uses the selected task's source clips (the same ones Prompt Testing compares), so they are uploaded once;
    the Manual task covers files uploaded by hand. Scan results are kept per task. */
-const CS_WORKER = "/* Clips Testing scan worker: reads an MP4/MOV's metadata and keyframe index, decodes every frame (WebCodecs),\n   and returns candidate cut moments with a strip of frames around each. Nothing leaves this computer here. */\nconst fcc = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));\nconst printable = s => /^[\\x20-\\x7e\\xa9]{4}$/.test(s);\nfunction kids(dv, start, end){\n  const out = []; let p = start;\n  while (p + 8 <= end){\n    let size = dv.getUint32(p), hdr = 8; const type = fcc(dv, p + 4);\n    if (size === 1){ size = Number(dv.getBigUint64(p + 8)); hdr = 16; } else if (size === 0) size = end - p;\n    if (size < 8 || p + size > end) break;\n    out.push({ type, start: p, body: p + hdr, end: p + size }); p += size;\n  }\n  return out;\n}\nasync function topBoxes(blob){\n  const out = []; let pos = 0;\n  while (pos + 8 <= blob.size){\n    const dv = new DataView(await blob.slice(pos, pos + 16).arrayBuffer());\n    let size = dv.getUint32(0), hdr = 8; const type = fcc(dv, 4);\n    if (size === 1){ size = Number(dv.getBigUint64(8)); hdr = 16; } else if (size === 0) size = blob.size - pos;\n    if (size < 8 || !printable(type)) break;\n    out.push({ type, pos, size, hdr }); pos += size;\n  }\n  return out;\n}\nconst str = (dv, a, b) => { let s = \"\"; for (let i = a; i < b; i++){ const c = dv.getUint8(i); if (c === 0) break; s += String.fromCharCode(c); }\n  try { s = decodeURIComponent(escape(s)); } catch (_) {} return s.replace(/[^\\x20-\\x7e\u00a0-\uffff]/g, \"\").trim(); };\nconst hex2 = n => n.toString(16).padStart(2, \"0\");\n\nfunction parseMoov(dv){\n  const tags = {}, tracks = [];\n  const meta = (b) => { const k = kids(dv, b.body, b.end); return (k.length && printable(k[0].type)) ? b.body : b.body + 4; };   /* QuickTime meta has no version field; ISO meta does */\n  function walk(b, path){\n    const k = kids(dv, b.type === \"meta\" ? meta(b) : b.body, b.end);\n    if (b.type === \"meta\"){\n      const keysBox = k.find(x => x.type === \"keys\"), ilst = k.find(x => x.type === \"ilst\"), names = [];\n      if (keysBox){ const n = dv.getUint32(keysBox.body + 4); let p = keysBox.body + 8; for (let i = 0; i < n && p + 8 <= keysBox.end; i++){ const sz = dv.getUint32(p); names.push(str(dv, p + 8, p + sz)); p += sz; } }\n      if (ilst) kids(dv, ilst.body, ilst.end).forEach(it => {\n        const data = kids(dv, it.body, it.end).find(x => x.type === \"data\"); if (!data) return;\n        const idx = dv.getUint32(it.start + 4), name = printable(it.type) ? it.type : (names[idx - 1] || it.type);\n        if (dv.getUint32(data.body) === 1 || name.startsWith(\"\u00a9\")) tags[name] = str(dv, data.body + 8, data.end);\n      });\n    }\n    if (b.type === \"udta\") k.forEach(x => { if (x.type.startsWith(\"\u00a9\") || x.type === \"\\xa9too\"){ const d = kids(dv, x.body, x.end).find(y => y.type === \"data\");\n      tags[x.type] = d ? str(dv, d.body + 8, d.end) : str(dv, x.body + 4, Math.min(x.end, x.body + 4 + dv.getUint16(x.body))); } });\n    if (b.type === \"trak\") tracks.push(parseTrak(b));\n    k.forEach(x => { if ([\"trak\", \"udta\", \"meta\"].includes(x.type) && b.type !== \"trak\") walk(x, path + \"/\" + x.type); });\n  }\n  walk({ type: \"moov\", body: 0, end: dv.byteLength }, \"\");\n  return { tags, tracks };\n}\nfunction parseTrak(t){\n  const find = (b, ...path) => { for (const p of path){ if (!b) return null; b = kids(dv0, b.body, b.end).find(x => x.type === p); } return b; };\n  const dv = dv0, tr = { handler: \"\", hname: \"\", timescale: 0 };\n  const tkhd = find(t, \"tkhd\");\n  if (tkhd){ const v = dv.getUint8(tkhd.body), m = tkhd.body + (v ? 52 : 40);\n    const a = dv.getInt32(m) / 65536, b = dv.getInt32(m + 4) / 65536; tr.rotation = (Math.round(Math.atan2(b, a) * 180 / Math.PI) + 360) % 360; }\n  const mdhd = find(t, \"mdia\", \"mdhd\");\n  if (mdhd){ const v = dv.getUint8(mdhd.body); tr.timescale = dv.getUint32(mdhd.body + (v ? 20 : 12)); tr.duration = v ? Number(dv.getBigUint64(mdhd.body + 24)) : dv.getUint32(mdhd.body + 16); }\n  const hdlr = find(t, \"mdia\", \"hdlr\");\n  if (hdlr){ tr.handler = fcc(dv, hdlr.body + 8); let a = hdlr.body + 24; const n = dv.getUint8(a); tr.hname = (n && n === hdlr.end - a - 1) ? str(dv, a + 1, hdlr.end) : str(dv, a, hdlr.end); }\n  const stbl = find(t, \"mdia\", \"minf\", \"stbl\"); if (!stbl) return tr;\n  const st = Object.fromEntries(kids(dv, stbl.body, stbl.end).map(x => [x.type, x]));\n  if (st.stsd){ const e = st.stsd.body + 8; tr.fourcc = fcc(dv, e + 4);\n    if (tr.handler === \"vide\"){ tr.width = dv.getUint16(e + 32); tr.height = dv.getUint16(e + 34); tr.compressor = str(dv, e + 51, e + 51 + Math.min(31, dv.getUint8(e + 50)));\n      const ee = e + dv.getUint32(e); kids(dv, e + 86, ee).forEach(c => { if ([\"avcC\", \"hvcC\", \"vpcC\", \"av1C\"].includes(c.type)) tr.config = { type: c.type, bytes: new Uint8Array(dv.buffer, dv.byteOffset + c.body, c.end - c.body).slice() }; }); } }\n  const u32 = (b, i) => dv.getUint32(b.body + 8 + i * 4);\n  const n = st.stsz ? dv.getUint32(st.stsz.body + 8) : 0, fixed = st.stsz ? dv.getUint32(st.stsz.body + 4) : 0;\n  tr.count = n;\n  if (!n || tr.handler !== \"vide\") return tr;\n  const sizes = new Uint32Array(n); for (let i = 0; i < n; i++) sizes[i] = fixed || dv.getUint32(st.stsz.body + 12 + i * 4);\n  const co = st.stco || st.co64, nco = dv.getUint32(co.body + 4), chunks = new Float64Array(nco);\n  for (let i = 0; i < nco; i++) chunks[i] = st.co64 ? Number(dv.getBigUint64(co.body + 8 + i * 8)) : dv.getUint32(co.body + 8 + i * 4);\n  const offs = new Float64Array(n), nsc = dv.getUint32(st.stsc.body + 4); let s = 0;\n  for (let r = 0; r < nsc; r++){\n    const first = dv.getUint32(st.stsc.body + 8 + r * 12) - 1, per = dv.getUint32(st.stsc.body + 12 + r * 12);\n    const last = r + 1 < nsc ? dv.getUint32(st.stsc.body + 8 + (r + 1) * 12) - 1 : nco;\n    for (let c = first; c < last && s < n; c++){ let o = chunks[c]; for (let j = 0; j < per && s < n; j++){ offs[s] = o; o += sizes[s]; s++; } }\n  }\n  const dts = new Float64Array(n), deltas = new Map(); let t0 = 0; s = 0;\n  const nst = dv.getUint32(st.stts.body + 4);\n  for (let r = 0; r < nst; r++){ const c = dv.getUint32(st.stts.body + 8 + r * 8), d = dv.getUint32(st.stts.body + 12 + r * 8); deltas.set(d, (deltas.get(d) || 0) + c); for (let j = 0; j < c && s < n; j++){ dts[s++] = t0; t0 += d; } }\n  const cts = Float64Array.from(dts);\n  if (st.ctts){ const v = dv.getUint8(st.ctts.body), nc = dv.getUint32(st.ctts.body + 4); s = 0;\n    for (let r = 0; r < nc; r++){ const c = dv.getUint32(st.ctts.body + 8 + r * 8), o = dv.getInt32(st.ctts.body + 12 + r * 8); for (let j = 0; j < c && s < n; j++) cts[s++] += o; } }\n  const key = new Uint8Array(n);\n  if (st.stss){ const nk = dv.getUint32(st.stss.body + 4); for (let i = 0; i < nk; i++){ const k = dv.getUint32(st.stss.body + 8 + i * 4) - 1; if (k < n) key[k] = 1; } } else key.fill(1);\n  Object.assign(tr, { sizes, offs, dts, cts, key, deltas: [...deltas.entries()].sort((a, b) => b[1] - a[1]) });\n  return tr;\n}\nlet dv0;\n\nfunction codecString(tr){\n  const c = tr.config, b = c && c.bytes;\n  if (!c) return null;\n  if (c.type === \"avcC\") return \"avc1.\" + hex2(b[1]) + hex2(b[2]) + hex2(b[3]);\n  if (c.type === \"hvcC\"){\n    const space = b[1] >> 6, tier = (b[1] >> 5) & 1, idc = b[1] & 31;\n    let compat = ((b[2] << 24) | (b[3] << 16) | (b[4] << 8) | b[5]) >>> 0, rev = 0;\n    for (let i = 0; i < 32; i++){ rev = (rev << 1) | (compat & 1); compat >>>= 1; }\n    const cons = Array.from(b.slice(6, 12)); while (cons.length && cons[cons.length - 1] === 0) cons.pop();\n    return (tr.fourcc === \"hev1\" ? \"hev1\" : \"hvc1\") + \".\" + [\"\", \"A\", \"B\", \"C\"][space] + idc + \".\" + (rev >>> 0).toString(16).toUpperCase() + \".\" + (tier ? \"H\" : \"L\") + b[12] + cons.map(x => \".\" + x.toString(16).toUpperCase()).join(\"\");\n  }\n  if (c.type === \"av1C\"){                 /* AV1: av01.<profile>.<level><tier>.<bit depth> */\n    const profile = b[1] >> 5, level = b[1] & 31, tier = (b[2] >> 7) & 1, hi = (b[2] >> 6) & 1, twelve = (b[2] >> 5) & 1;\n    return \"av01.\" + profile + \".\" + String(level).padStart(2, \"0\") + (tier ? \"H\" : \"M\") + \".\" + (twelve ? \"12\" : hi ? \"10\" : \"08\");\n  }\n  if (c.type === \"vpcC\") return \"vp09.\" + String(b[4]).padStart(2, \"0\") + \".\" + String(b[5]).padStart(2, \"0\") + \".\" + String(b[6] >> 4).padStart(2, \"0\");\n  return null;\n}\nconst med = a => { if (!a.length) return 0; const s = Array.from(a).sort((x, y) => x - y); return s[s.length >> 1]; };\n\n/* irregular keyframes: encoders add one at a sudden picture change; raw camera files place them on a steady rhythm */\nfunction irregularKeys(times){\n  if (times.length < 4) return [];\n  const iv = times.slice(1).map((t, i) => Math.round((t - times[i]) * 100) / 100), cnt = new Map();\n  iv.forEach(v => cnt.set(v, (cnt.get(v) || 0) + 1));\n  const mode = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0];\n  return times.slice(1).filter((t, i) => Math.abs(iv[i] - mode) > 0.05 * mode + 0.04);\n}\n\nself.onmessage = async e => {\n  const { blob, thumbW, stillMin = 60, quickOver = 1200, full = false, infoOnly = false, seg = null, maxCands = 30, fp = null } = e.data;\n  const post = m => self.postMessage(m);\n  try {\n    const top = await topBoxes(blob), moovB = top.find(b => b.type === \"moov\"), ftyp = top.find(b => b.type === \"ftyp\");\n    if (!moovB) throw new Error(\"not an MP4/MOV file the scanner can read\");\n    const brand = ftyp ? fcc(new DataView(await blob.slice(ftyp.pos + 8, ftyp.pos + 12).arrayBuffer()), 0) : \"\";\n    dv0 = new DataView(await blob.slice(moovB.pos + moovB.hdr, moovB.pos + moovB.size).arrayBuffer());\n    const { tags, tracks } = parseMoov(dv0);\n    const vt = tracks.find(t => t.handler === \"vide\" && t.count), at = tracks.find(t => t.handler === \"soun\");\n    if (!vt) throw new Error(\"no video track found\");\n    const ts = vt.timescale || 600, n = vt.count; let base = Infinity; for (let i = 0; i < n; i++) if (vt.cts[i] < base) base = vt.cts[i];\n    const times = Array.from(vt.cts, c => (c - base) / ts).sort((a, b) => a - b);\n    const dur = times[n - 1] + (vt.deltas[0] ? vt.deltas[0][0] / ts : 0);\n    const keyTimes = []; for (let i = 0; i < n; i++) if (vt.key[i]) keyTimes.push((vt.cts[i] - base) / ts); keyTimes.sort((a, b) => a - b);\n    const info = { brand, tags, duration: dur, frames: n, width: vt.width, height: vt.height, rotation: vt.rotation || 0, fourcc: vt.fourcc, compressor: vt.compressor || \"\",\n      handlers: tracks.map(t => t.hname).filter(Boolean), audio: at ? (at.fourcc || \"yes\") : null,\n      fps: n / dur, timing: vt.deltas.length <= 1 ? \"constant\" : (vt.deltas[0][1] / n > 0.97 ? \"nearly constant\" : \"variable\"),\n      keyframes: keyTimes.length, irregularKeys: irregularKeys(keyTimes).map(t => +t.toFixed(2)), codec: codecString(vt) };\n    post({ info });\n\n    /* decode every frame */\n    let decodable = false;\n    if (info.codec && typeof VideoDecoder !== \"undefined\"){\n      try { decodable = (await VideoDecoder.isConfigSupported({ codec: info.codec, description: vt.config.bytes, codedWidth: vt.width, codedHeight: vt.height })).supported; } catch (_) {}\n      if (!decodable && /^(av01|vp09)/.test(info.codec)){   /* these can also be decoded without the extra config data */\n        try { decodable = (await VideoDecoder.isConfigSupported({ codec: info.codec, codedWidth: vt.width, codedHeight: vt.height })).supported; if (decodable) vt.noDesc = true; } catch (_) {} }\n    }\n    if (!decodable){ post({ done: true, decoded: false, reason: /^ap|^icod/.test(vt.fourcc || \"\") ? \"ProRes can't be decoded in the browser\" : \"this browser can't decode \" + (vt.fourcc || \"this video\") + \" (\" + (info.codec || \"unknown codec\") + \")\" }); return; }\n\n    /* long clips get a quick scan: keyframes only (about one a second), enough for file details and still images */\n    const keyIdx = []; for (let k = 0; k < n; k++) if (vt.key[k]) keyIdx.push(k);\n    if (infoOnly){ post({ done: true, decoded: true, infoOnly: true, n, keySamples: keyIdx, keyT: keyIdx.map(k => (vt.cts[k] - base) / ts) }); return; }\n    const quick = !seg && !full && dur >= quickOver, keyOnly = quick && dur / Math.max(1, keyIdx.length) <= 4;\n    let sampleNext = 0, outN = 0;\n    const S = 64, small = new OffscreenCanvas(S, S), sx = small.getContext(\"2d\", { willReadFrequently: true });\n    const rot = info.rotation % 180 !== 0, tw = thumbW || 140, th = Math.round(tw * (rot ? vt.width / vt.height : vt.height / vt.width));\n    const R = 20, ring = Array.from({ length: R }, () => new OffscreenCanvas(tw, th)), rtime = new Float64Array(R);\n    const d = [], ft = [];            /* d[i]: change from frame i-1 to frame i */\n    let prev = null, idx = 0;\n    const keySet = info.irregularKeys.slice(), cands = [];\n    /* still-image stretches: frames that stay within a hair of the stretch's first frame (whole picture and every 8x8 block) */\n    const stills = []; let anchor = null, aT = 0, lastT = 0, firstT = null, longest = 0;\n    /* a stretch is kept when it is long enough, or (in a segment of a split scan) when it touches the segment's edge, so the page can join it with the next segment's part */\n    const closeStill = (lastK, atEnd) => {\n      const len = lastT - aT; if (len > longest) longest = len;\n      const edge = !!seg && (aT <= firstT + 1e-3 || atEnd);\n      if ((len >= stillMin || (edge && len >= 1)) && stills.length < 40){ const c = new OffscreenCanvas(tw, th); c.getContext(\"2d\").drawImage(ring[lastK % R], 0, 0); stills.push({ start: aT, end: lastT, canvas: c }); }\n    };\n    const strip = i => {               /* frames i-2, i-1 | i, i+1 */\n      const c = new OffscreenCanvas(tw * 4 + 12, th), x = c.getContext(\"2d\"); x.fillStyle = \"#000\"; x.fillRect(0, 0, c.width, c.height);\n      [i - 2, i - 1, i, i + 1].forEach((j, k) => { if (j >= 0 && j < idx && idx - j <= R) x.drawImage(ring[j % R], k * tw + (k >= 2 ? 12 : 0), 0); });\n      x.fillStyle = \"#ff3b30\"; x.fillRect(tw * 2 + 3, 0, 6, th);\n      return c;\n    };\n    const judge = i => {                /* is frame i a candidate? evaluated once frames up to i+8 exist */\n      if (i < 1) return;\n      if (seg && (ft[i] < seg.judgeFrom || ft[i] >= seg.judgeTo)) return;   /* the overlap belongs to the neighbouring segment */\n      const di = d[i], nb = d.slice(Math.max(1, i - 8), i).concat(d.slice(i + 1, i + 9)), b = med(nb);\n      const pre = d.slice(Math.max(1, i - 3), i), post = d.slice(i + 1, i + 4);\n      let kind = null, score = 0;\n      if (di > 4 && di > 3.5 * Math.max(b, 0.8)){ kind = \"sudden change\"; score = di / Math.max(b, 0.8); }\n      else if (pre.length === 3 && post.length === 3 && di > 8 && di > 2 * med(pre) && med(post) < 0.35 * di){ kind = \"jump during motion\"; score = di / Math.max(med(pre), 0.8); }\n      const kt = keySet.findIndex(k => Math.abs(k - ft[i]) < 0.6 / info.fps);\n      if (kt >= 0){ keySet.splice(kt, 1); kind = kind ? kind + \" + irregular keyframe\" : \"irregular keyframe\"; score = Math.max(score, 3); }\n      if (!kind) return;\n      const last = cands[cands.length - 1];\n      if (last && ft[i] - last.t < 0.2){ if (score > last.score) cands.pop(); else return; }\n      cands.push({ t: +ft[i].toFixed(2), kind, score: +score.toFixed(1), change: +di.toFixed(1), base: +b.toFixed(1), canvas: strip(i) });\n      if (cands.length > 120){ cands.sort((a, b2) => b2.score - a.score); cands.length = 80; cands.sort((a, b2) => a.t - b2.t); }\n    };\n    ring.forEach(c => { const x = c.getContext(\"2d\"); x.imageSmoothingQuality = \"low\"; });\n    /* fingerprint mode (Prompt Testing's source matching): a small grey image of the frame every 1/fps s, upright, and\n       cropped to the given aspect ratio from the centre (so a wide source can be compared with a tall edit) */\n    let fpBuf = null, fpTimes = [], fpNext = 0, fpCan = null, fpCtx = null;\n    if (fp){ fpBuf = []; fpCan = new OffscreenCanvas(fp.w, fp.h); fpCtx = fpCan.getContext(\"2d\", { willReadFrequently: true }); fpCtx.imageSmoothingQuality = \"medium\"; }\n    const fpFrame = f => {\n      const t = f.timestamp / 1e6; outN++;\n      if (t + 1e-6 < fpNext){ f.close(); return; }\n      fpNext = Math.max(fpNext + 1 / fp.fps, t + 0.5 / fp.fps);\n      const dw = rot ? vt.height : vt.width, dh = rot ? vt.width : vt.height;           /* upright size */\n      let cw = dw, ch = dh; if (fp.aspect){ if (dw / dh > fp.aspect) cw = dh * fp.aspect; else ch = dw / fp.aspect; }\n      fpCtx.save(); fpCtx.scale(fp.w / cw, fp.h / ch); fpCtx.translate(cw / 2, ch / 2); fpCtx.rotate(info.rotation * Math.PI / 180);\n      fpCtx.drawImage(f, -vt.width / 2, -vt.height / 2, vt.width, vt.height); fpCtx.restore(); f.close();\n      const px = fpCtx.getImageData(0, 0, fp.w, fp.h).data, g = new Uint8Array(fp.w * fp.h);\n      for (let j = 0, k = 0; j < px.length; j += 4, k++) g[k] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;\n      fpBuf.push(g); fpTimes.push(t);\n    };\n    const onFrame = f => {\n      if (fp){ fpFrame(f); return; }\n      const t = (f.timestamp / 1e6); outN++;\n      if (quick && !keyOnly){ if (t < sampleNext){ f.close(); return; } sampleNext = t + 1; }   /* sparse keyframes: sample one frame a second */\n      /* shrink the full-size frame once (into the thumbnail ring), then make the 64x64 comparison copy from that small image */\n      const rc = ring[idx % R], rx = rc.getContext(\"2d\");\n      rx.save(); rx.translate(tw / 2, th / 2); rx.rotate(info.rotation * Math.PI / 180);\n      const w = rot ? th : tw, h = rot ? tw : th; rx.drawImage(f, -w / 2, -h / 2, w, h); rx.restore();\n      f.close();\n      sx.drawImage(rc, 0, 0, S, S);\n      const px = sx.getImageData(0, 0, S, S).data, g = new Float32Array(S * S);\n      for (let j = 0, k = 0; j < px.length; j += 4, k++) g[k] = px[j] * 0.299 + px[j + 1] * 0.587 + px[j + 2] * 0.114;\n      let diff = 0; if (prev){ for (let k = 0; k < g.length; k++) diff += Math.abs(g[k] - prev[k]); diff /= g.length; }\n      d.push(diff); ft.push(t); prev = g; if (firstT === null) firstT = t;\n      let still = false;\n      if (anchor){ let tot = 0, worst = 0;\n        for (let by = 0; by < S; by += 8) for (let bx = 0; bx < S; bx += 8){ let bs = 0; for (let y = by; y < by + 8; y++) for (let x = bx; x < bx + 8; x++){ const k = y * S + x; bs += Math.abs(g[k] - anchor[k]); } tot += bs; if (bs > worst) worst = bs; }\n        still = tot / (S * S) < 1.5 && worst / 64 < 6; }\n      if (!still){ if (anchor) closeStill(idx - 1, false); anchor = g; aT = t; }\n      lastT = t;\n      rtime[idx % R] = t; idx++;\n      if (!quick && idx - 9 >= 1) judge(idx - 9);\n    };\n    let failed = null;\n    const dec = new VideoDecoder({ output: onFrame, error: err => { failed = err; } });\n    dec.configure(vt.noDesc ? { codec: info.codec, codedWidth: vt.width, codedHeight: vt.height } : { codec: info.codec, description: vt.config.bytes, codedWidth: vt.width, codedHeight: vt.height });\n    let lastPost = 0, i = seg ? seg.from : 0;\n    const end = seg ? seg.to : n, total = end - i;\n    if (keyOnly){\n      for (let q = 0; q < keyIdx.length && !failed; q++){\n        const k = keyIdx[q], buf = new Uint8Array(await blob.slice(vt.offs[k], vt.offs[k] + vt.sizes[k]).arrayBuffer());\n        while (dec.decodeQueueSize > 8 && !failed) await new Promise(r => setTimeout(r, 2));\n        dec.decode(new EncodedVideoChunk({ type: \"key\", timestamp: Math.round((vt.cts[k] - base) / ts * 1e6), duration: 0, data: buf }));\n        const now = Date.now(); if (now - lastPost > 400){ lastPost = now; post({ progress: q / keyIdx.length }); }\n      }\n      i = n;\n    }\n    while (i < end && !failed){\n      let j = i, bytes = 0;                                   /* read a run of back-to-back samples in one go */\n      while (j < end && bytes < 8e6 && (j === i || vt.offs[j] === vt.offs[j - 1] + vt.sizes[j - 1])) bytes += vt.sizes[j++];\n      const buf = new Uint8Array(await blob.slice(vt.offs[i], vt.offs[i] + bytes).arrayBuffer());\n      let o = 0;\n      for (let k = i; k < j; k++){\n        while (dec.decodeQueueSize > 24 && !failed) await new Promise(r => setTimeout(r, 2));\n        dec.decode(new EncodedVideoChunk({ type: vt.key[k] ? \"key\" : \"delta\", timestamp: Math.round((vt.cts[k] - base) / ts * 1e6), duration: 0, data: buf.subarray(o, o + vt.sizes[k]) }));\n        o += vt.sizes[k];\n      }\n      i = j;\n      const now = Date.now(); if (now - lastPost > 400){ lastPost = now; post({ progress: outN / total, outN }); }\n    }\n    if (!failed) await dec.flush().catch(err => { failed = err; });\n    try { dec.close(); } catch (_) {}\n    if (failed && (seg || outN < (keyOnly ? keyIdx.length : n) * 0.5)) throw new Error(\"the video couldn't be decoded (\" + (failed.message || failed) + \")\");\n    if (fp){\n      const order = fpTimes.map((t, k) => k).sort((a, b) => fpTimes[a] - fpTimes[b]), N = fp.w * fp.h, all = new Uint8Array(order.length * N);\n      order.forEach((k, j) => all.set(fpBuf[k], j * N));\n      const times = Float32Array.from(order.map(k => fpTimes[k]));\n      self.postMessage({ done: true, decoded: true, fp: all, times, w: fp.w, h: fp.h, outN }, [all.buffer, times.buffer]);\n      return;\n    }\n    if (!quick) for (let k = Math.max(1, idx - 8); k < idx; k++) judge(k);\n    if (anchor) closeStill(idx - 1, true);\n    const stillOut = [];\n    for (const st of stills) stillOut.push({ start: +st.start.toFixed(2), end: +st.end.toFixed(2), jpg: await st.canvas.convertToBlob({ type: \"image/jpeg\", quality: 0.8 }) });\n    /* keep the strongest moments (all irregular keyframes stay) */\n    let keep = seg ? cands.slice() : cands.filter(c => /keyframe/.test(c.kind)).concat(cands.filter(c => !/keyframe/.test(c.kind)).sort((a, b) => b.score - a.score)).slice(0, maxCands).sort((a, b) => a.t - b.t);\n    const out = [];\n    for (const c of keep){ const blob2 = await c.canvas.convertToBlob({ type: \"image/jpeg\", quality: 0.8 }); out.push({ t: c.t, kind: c.kind, score: c.score, change: c.change, base: c.base, jpg: blob2 }); }\n    post({ done: true, decoded: true, quick, outN, stills: stillOut, longestStill: +longest.toFixed(2), framesDecoded: idx, motionMedian: +med(d.slice(1)).toFixed(1), cands: out, total: cands.length, thumb: { w: tw * 4 + 12, h: th } });\n  } catch (err) { post({ error: String((err && err.message) || err) }); }\n};\n";
+const CS_WORKER = "/* Clips Testing scan worker: reads an MP4/MOV's metadata and keyframe index, decodes every frame (WebCodecs),\n   and returns candidate cut moments with a strip of frames around each. Nothing leaves this computer here. */\nconst fcc = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));\nconst printable = s => /^[\\x20-\\x7e\\xa9]{4}$/.test(s);\nfunction kids(dv, start, end){\n  const out = []; let p = start;\n  while (p + 8 <= end){\n    let size = dv.getUint32(p), hdr = 8; const type = fcc(dv, p + 4);\n    if (size === 1){ size = Number(dv.getBigUint64(p + 8)); hdr = 16; } else if (size === 0) size = end - p;\n    if (size < 8 || p + size > end) break;\n    out.push({ type, start: p, body: p + hdr, end: p + size }); p += size;\n  }\n  return out;\n}\nasync function topBoxes(blob){\n  const out = []; let pos = 0;\n  while (pos + 8 <= blob.size){\n    const dv = new DataView(await blob.slice(pos, pos + 16).arrayBuffer());\n    let size = dv.getUint32(0), hdr = 8; const type = fcc(dv, 4);\n    if (size === 1){ size = Number(dv.getBigUint64(8)); hdr = 16; } else if (size === 0) size = blob.size - pos;\n    if (size < 8 || !printable(type)) break;\n    out.push({ type, pos, size, hdr }); pos += size;\n  }\n  return out;\n}\nconst str = (dv, a, b) => { let s = \"\"; for (let i = a; i < b; i++){ const c = dv.getUint8(i); if (c === 0) break; s += String.fromCharCode(c); }\n  try { s = decodeURIComponent(escape(s)); } catch (_) {} return s.replace(/[^\\x20-\\x7e\u00a0-\uffff]/g, \"\").trim(); };\nconst hex2 = n => n.toString(16).padStart(2, \"0\");\n\nfunction parseMoov(dv){\n  const tags = {}, tracks = [];\n  const meta = (b) => { const k = kids(dv, b.body, b.end); return (k.length && printable(k[0].type)) ? b.body : b.body + 4; };   /* QuickTime meta has no version field; ISO meta does */\n  function walk(b, path){\n    const k = kids(dv, b.type === \"meta\" ? meta(b) : b.body, b.end);\n    if (b.type === \"meta\"){\n      const keysBox = k.find(x => x.type === \"keys\"), ilst = k.find(x => x.type === \"ilst\"), names = [];\n      if (keysBox){ const n = dv.getUint32(keysBox.body + 4); let p = keysBox.body + 8; for (let i = 0; i < n && p + 8 <= keysBox.end; i++){ const sz = dv.getUint32(p); names.push(str(dv, p + 8, p + sz)); p += sz; } }\n      if (ilst) kids(dv, ilst.body, ilst.end).forEach(it => {\n        const data = kids(dv, it.body, it.end).find(x => x.type === \"data\"); if (!data) return;\n        const idx = dv.getUint32(it.start + 4), name = printable(it.type) ? it.type : (names[idx - 1] || it.type);\n        if (dv.getUint32(data.body) === 1 || name.startsWith(\"\u00a9\")) tags[name] = str(dv, data.body + 8, data.end);\n      });\n    }\n    if (b.type === \"udta\") k.forEach(x => { if (x.type.startsWith(\"\u00a9\") || x.type === \"\\xa9too\"){ const d = kids(dv, x.body, x.end).find(y => y.type === \"data\");\n      tags[x.type] = d ? str(dv, d.body + 8, d.end) : str(dv, x.body + 4, Math.min(x.end, x.body + 4 + dv.getUint16(x.body))); } });\n    if (b.type === \"trak\") tracks.push(parseTrak(b));\n    k.forEach(x => { if ([\"trak\", \"udta\", \"meta\"].includes(x.type) && b.type !== \"trak\") walk(x, path + \"/\" + x.type); });\n  }\n  walk({ type: \"moov\", body: 0, end: dv.byteLength }, \"\");\n  return { tags, tracks };\n}\nfunction parseTrak(t){\n  const find = (b, ...path) => { for (const p of path){ if (!b) return null; b = kids(dv0, b.body, b.end).find(x => x.type === p); } return b; };\n  const dv = dv0, tr = { handler: \"\", hname: \"\", timescale: 0 };\n  const tkhd = find(t, \"tkhd\");\n  if (tkhd){ const v = dv.getUint8(tkhd.body), m = tkhd.body + (v ? 52 : 40);\n    const a = dv.getInt32(m) / 65536, b = dv.getInt32(m + 4) / 65536; tr.rotation = (Math.round(Math.atan2(b, a) * 180 / Math.PI) + 360) % 360; }\n  const mdhd = find(t, \"mdia\", \"mdhd\");\n  if (mdhd){ const v = dv.getUint8(mdhd.body); tr.timescale = dv.getUint32(mdhd.body + (v ? 20 : 12)); tr.duration = v ? Number(dv.getBigUint64(mdhd.body + 24)) : dv.getUint32(mdhd.body + 16); }\n  const hdlr = find(t, \"mdia\", \"hdlr\");\n  if (hdlr){ tr.handler = fcc(dv, hdlr.body + 8); let a = hdlr.body + 24; const n = dv.getUint8(a); tr.hname = (n && n === hdlr.end - a - 1) ? str(dv, a + 1, hdlr.end) : str(dv, a, hdlr.end); }\n  const stbl = find(t, \"mdia\", \"minf\", \"stbl\"); if (!stbl) return tr;\n  const st = Object.fromEntries(kids(dv, stbl.body, stbl.end).map(x => [x.type, x]));\n  if (st.stsd){ const e = st.stsd.body + 8; tr.fourcc = fcc(dv, e + 4);\n    if (tr.handler === \"vide\"){ tr.width = dv.getUint16(e + 32); tr.height = dv.getUint16(e + 34); tr.compressor = str(dv, e + 51, e + 51 + Math.min(31, dv.getUint8(e + 50)));\n      const ee = e + dv.getUint32(e); kids(dv, e + 86, ee).forEach(c => { if ([\"avcC\", \"hvcC\", \"vpcC\", \"av1C\"].includes(c.type)) tr.config = { type: c.type, bytes: new Uint8Array(dv.buffer, dv.byteOffset + c.body, c.end - c.body).slice() }; }); } }\n  const u32 = (b, i) => dv.getUint32(b.body + 8 + i * 4);\n  const n = st.stsz ? dv.getUint32(st.stsz.body + 8) : 0, fixed = st.stsz ? dv.getUint32(st.stsz.body + 4) : 0;\n  tr.count = n;\n  if (!n || tr.handler !== \"vide\") return tr;\n  const sizes = new Uint32Array(n); for (let i = 0; i < n; i++) sizes[i] = fixed || dv.getUint32(st.stsz.body + 12 + i * 4);\n  const co = st.stco || st.co64, nco = dv.getUint32(co.body + 4), chunks = new Float64Array(nco);\n  for (let i = 0; i < nco; i++) chunks[i] = st.co64 ? Number(dv.getBigUint64(co.body + 8 + i * 8)) : dv.getUint32(co.body + 8 + i * 4);\n  const offs = new Float64Array(n), nsc = dv.getUint32(st.stsc.body + 4); let s = 0;\n  for (let r = 0; r < nsc; r++){\n    const first = dv.getUint32(st.stsc.body + 8 + r * 12) - 1, per = dv.getUint32(st.stsc.body + 12 + r * 12);\n    const last = r + 1 < nsc ? dv.getUint32(st.stsc.body + 8 + (r + 1) * 12) - 1 : nco;\n    for (let c = first; c < last && s < n; c++){ let o = chunks[c]; for (let j = 0; j < per && s < n; j++){ offs[s] = o; o += sizes[s]; s++; } }\n  }\n  const dts = new Float64Array(n), deltas = new Map(); let t0 = 0; s = 0;\n  const nst = dv.getUint32(st.stts.body + 4);\n  for (let r = 0; r < nst; r++){ const c = dv.getUint32(st.stts.body + 8 + r * 8), d = dv.getUint32(st.stts.body + 12 + r * 8); deltas.set(d, (deltas.get(d) || 0) + c); for (let j = 0; j < c && s < n; j++){ dts[s++] = t0; t0 += d; } }\n  const cts = Float64Array.from(dts);\n  if (st.ctts){ const v = dv.getUint8(st.ctts.body), nc = dv.getUint32(st.ctts.body + 4); s = 0;\n    for (let r = 0; r < nc; r++){ const c = dv.getUint32(st.ctts.body + 8 + r * 8), o = dv.getInt32(st.ctts.body + 12 + r * 8); for (let j = 0; j < c && s < n; j++) cts[s++] += o; } }\n  const key = new Uint8Array(n);\n  if (st.stss){ const nk = dv.getUint32(st.stss.body + 4); for (let i = 0; i < nk; i++){ const k = dv.getUint32(st.stss.body + 8 + i * 4) - 1; if (k < n) key[k] = 1; } } else key.fill(1);\n  Object.assign(tr, { sizes, offs, dts, cts, key, deltas: [...deltas.entries()].sort((a, b) => b[1] - a[1]) });\n  return tr;\n}\nlet dv0;\n\nfunction codecString(tr){\n  const c = tr.config, b = c && c.bytes;\n  if (!c) return null;\n  if (c.type === \"avcC\") return \"avc1.\" + hex2(b[1]) + hex2(b[2]) + hex2(b[3]);\n  if (c.type === \"hvcC\"){\n    const space = b[1] >> 6, tier = (b[1] >> 5) & 1, idc = b[1] & 31;\n    let compat = ((b[2] << 24) | (b[3] << 16) | (b[4] << 8) | b[5]) >>> 0, rev = 0;\n    for (let i = 0; i < 32; i++){ rev = (rev << 1) | (compat & 1); compat >>>= 1; }\n    const cons = Array.from(b.slice(6, 12)); while (cons.length && cons[cons.length - 1] === 0) cons.pop();\n    return (tr.fourcc === \"hev1\" ? \"hev1\" : \"hvc1\") + \".\" + [\"\", \"A\", \"B\", \"C\"][space] + idc + \".\" + (rev >>> 0).toString(16).toUpperCase() + \".\" + (tier ? \"H\" : \"L\") + b[12] + cons.map(x => \".\" + x.toString(16).toUpperCase()).join(\"\");\n  }\n  if (c.type === \"av1C\"){                 /* AV1: av01.<profile>.<level><tier>.<bit depth> */\n    const profile = b[1] >> 5, level = b[1] & 31, tier = (b[2] >> 7) & 1, hi = (b[2] >> 6) & 1, twelve = (b[2] >> 5) & 1;\n    return \"av01.\" + profile + \".\" + String(level).padStart(2, \"0\") + (tier ? \"H\" : \"M\") + \".\" + (twelve ? \"12\" : hi ? \"10\" : \"08\");\n  }\n  if (c.type === \"vpcC\") return \"vp09.\" + String(b[4]).padStart(2, \"0\") + \".\" + String(b[5]).padStart(2, \"0\") + \".\" + String(b[6] >> 4).padStart(2, \"0\");\n  return null;\n}\nconst med = a => { if (!a.length) return 0; const s = Array.from(a).sort((x, y) => x - y); return s[s.length >> 1]; };\n\n/* irregular keyframes: encoders add one at a sudden picture change; raw camera files place them on a steady rhythm */\nfunction irregularKeys(times){\n  if (times.length < 4) return [];\n  const iv = times.slice(1).map((t, i) => Math.round((t - times[i]) * 100) / 100), cnt = new Map();\n  iv.forEach(v => cnt.set(v, (cnt.get(v) || 0) + 1));\n  const mode = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0];\n  return times.slice(1).filter((t, i) => Math.abs(iv[i] - mode) > 0.05 * mode + 0.04);\n}\n\nself.onmessage = async e => {\n  const { blob, thumbW, stillMin = 60, quickOver = 1200, full = false, infoOnly = false, seg = null, maxCands = 30, fp = null } = e.data;\n  const post = m => self.postMessage(m);\n  try {\n    const top = await topBoxes(blob), moovB = top.find(b => b.type === \"moov\"), ftyp = top.find(b => b.type === \"ftyp\");\n    if (!moovB) throw new Error(\"not an MP4/MOV file the scanner can read\");\n    const brand = ftyp ? fcc(new DataView(await blob.slice(ftyp.pos + 8, ftyp.pos + 12).arrayBuffer()), 0) : \"\";\n    dv0 = new DataView(await blob.slice(moovB.pos + moovB.hdr, moovB.pos + moovB.size).arrayBuffer());\n    const { tags, tracks } = parseMoov(dv0);\n    const vt = tracks.find(t => t.handler === \"vide\" && t.count), at = tracks.find(t => t.handler === \"soun\");\n    if (!vt) throw new Error(\"no video track found\");\n    const ts = vt.timescale || 600, n = vt.count; let base = Infinity; for (let i = 0; i < n; i++) if (vt.cts[i] < base) base = vt.cts[i];\n    const times = Array.from(vt.cts, c => (c - base) / ts).sort((a, b) => a - b);\n    const dur = times[n - 1] + (vt.deltas[0] ? vt.deltas[0][0] / ts : 0);\n    const keyTimes = []; for (let i = 0; i < n; i++) if (vt.key[i]) keyTimes.push((vt.cts[i] - base) / ts); keyTimes.sort((a, b) => a - b);\n    const info = { brand, tags, duration: dur, frames: n, width: vt.width, height: vt.height, rotation: vt.rotation || 0, fourcc: vt.fourcc, compressor: vt.compressor || \"\",\n      handlers: tracks.map(t => t.hname).filter(Boolean), audio: at ? (at.fourcc || \"yes\") : null,\n      fps: n / dur, timing: vt.deltas.length <= 1 ? \"constant\" : (vt.deltas[0][1] / n > 0.97 ? \"nearly constant\" : \"variable\"),\n      keyframes: keyTimes.length, irregularKeys: irregularKeys(keyTimes).map(t => +t.toFixed(2)), codec: codecString(vt) };\n    post({ info });\n\n    /* decode every frame */\n    let decodable = false;\n    if (info.codec && typeof VideoDecoder !== \"undefined\"){\n      try { decodable = (await VideoDecoder.isConfigSupported({ codec: info.codec, description: vt.config.bytes, codedWidth: vt.width, codedHeight: vt.height })).supported; } catch (_) {}\n      if (!decodable && /^(av01|vp09)/.test(info.codec)){   /* these can also be decoded without the extra config data */\n        try { decodable = (await VideoDecoder.isConfigSupported({ codec: info.codec, codedWidth: vt.width, codedHeight: vt.height })).supported; if (decodable) vt.noDesc = true; } catch (_) {} }\n    }\n    if (!decodable){ post({ done: true, decoded: false, reason: /^ap|^icod/.test(vt.fourcc || \"\") ? \"ProRes can't be decoded in the browser\" : \"this browser can't decode \" + (vt.fourcc || \"this video\") + \" (\" + (info.codec || \"unknown codec\") + \")\" }); return; }\n\n    /* long clips get a quick scan: keyframes only (about one a second), enough for file details and still images */\n    const keyIdx = []; for (let k = 0; k < n; k++) if (vt.key[k]) keyIdx.push(k);\n    if (infoOnly){ post({ done: true, decoded: true, infoOnly: true, n, keySamples: keyIdx, keyT: keyIdx.map(k => (vt.cts[k] - base) / ts) }); return; }\n    const quick = !seg && !full && dur >= quickOver, keyOnly = quick && dur / Math.max(1, keyIdx.length) <= 4;\n    let sampleNext = 0, outN = 0;\n    const S = 64, small = new OffscreenCanvas(S, S), sx = small.getContext(\"2d\", { willReadFrequently: true });\n    const rot = info.rotation % 180 !== 0, tw = thumbW || 140, th = Math.round(tw * (rot ? vt.width / vt.height : vt.height / vt.width));\n    const R = 20, ring = Array.from({ length: R }, () => new OffscreenCanvas(tw, th)), rtime = new Float64Array(R);\n    const d = [], ft = [];            /* d[i]: change from frame i-1 to frame i */\n    let prev = null, idx = 0;\n    const keySet = info.irregularKeys.slice(), cands = [];\n    /* still-image stretches: frames that stay within a hair of the stretch's first frame (whole picture and every 8x8 block) */\n    const stills = []; let anchor = null, aT = 0, lastT = 0, firstT = null, longest = 0;\n    /* a stretch is kept when it is long enough, or (in a segment of a split scan) when it touches the segment's edge, so the page can join it with the next segment's part */\n    const closeStill = (lastK, atEnd) => {\n      const len = lastT - aT; if (len > longest) longest = len;\n      const edge = !!seg && (aT <= firstT + 1e-3 || atEnd);\n      if ((len >= stillMin || (edge && len >= 1)) && stills.length < 40){ const c = new OffscreenCanvas(tw, th); c.getContext(\"2d\").drawImage(ring[lastK % R], 0, 0); stills.push({ start: aT, end: lastT, canvas: c }); }\n    };\n    const strip = i => {               /* frames i-2, i-1 | i, i+1 */\n      const c = new OffscreenCanvas(tw * 4 + 12, th), x = c.getContext(\"2d\"); x.fillStyle = \"#000\"; x.fillRect(0, 0, c.width, c.height);\n      [i - 2, i - 1, i, i + 1].forEach((j, k) => { if (j >= 0 && j < idx && idx - j <= R) x.drawImage(ring[j % R], k * tw + (k >= 2 ? 12 : 0), 0); });\n      x.fillStyle = \"#ff3b30\"; x.fillRect(tw * 2 + 3, 0, 6, th);\n      return c;\n    };\n    const judge = i => {                /* is frame i a candidate? evaluated once frames up to i+8 exist */\n      if (i < 1) return;\n      if (seg && (ft[i] < seg.judgeFrom || ft[i] >= seg.judgeTo)) return;   /* the overlap belongs to the neighbouring segment */\n      const di = d[i], nb = d.slice(Math.max(1, i - 8), i).concat(d.slice(i + 1, i + 9)), b = med(nb);\n      const pre = d.slice(Math.max(1, i - 3), i), post = d.slice(i + 1, i + 4);\n      let kind = null, score = 0;\n      if (di > 4 && di > 3.5 * Math.max(b, 0.8)){ kind = \"sudden change\"; score = di / Math.max(b, 0.8); }\n      else if (pre.length === 3 && post.length === 3 && di > 8 && di > 2 * med(pre) && med(post) < 0.35 * di){ kind = \"jump during motion\"; score = di / Math.max(med(pre), 0.8); }\n      const kt = keySet.findIndex(k => Math.abs(k - ft[i]) < 0.6 / info.fps);\n      if (kt >= 0){ keySet.splice(kt, 1); kind = kind ? kind + \" + irregular keyframe\" : \"irregular keyframe\"; score = Math.max(score, 3); }\n      if (!kind) return;\n      const last = cands[cands.length - 1];\n      if (last && ft[i] - last.t < 0.2){ if (score > last.score) cands.pop(); else return; }\n      cands.push({ t: +ft[i].toFixed(2), kind, score: +score.toFixed(1), change: +di.toFixed(1), base: +b.toFixed(1), canvas: strip(i) });\n      if (cands.length > 120){ cands.sort((a, b2) => b2.score - a.score); cands.length = 80; cands.sort((a, b2) => a.t - b2.t); }\n    };\n    ring.forEach(c => { const x = c.getContext(\"2d\"); x.imageSmoothingQuality = \"low\"; });\n    /* fingerprint mode (Prompt Testing's source matching): a small grey image of the frame every 1/fps s, upright, and\n       cropped to the given aspect ratio from the centre (so a wide source can be compared with a tall edit) */\n    let fpBuf = null, fpTimes = [], fpNext = 0, fpCan = null, fpCtx = null;\n    if (fp){ fpBuf = []; fpCan = new OffscreenCanvas(fp.w, fp.h); fpCtx = fpCan.getContext(\"2d\", { willReadFrequently: true }); fpCtx.imageSmoothingQuality = \"medium\"; }\n    const fpFrame = f => {\n      const t = f.timestamp / 1e6; outN++;\n      if (t + 1e-6 < fpNext){ f.close(); return; }\n      fpNext = Math.max(fpNext + 1 / fp.fps, t + 0.5 / fp.fps);\n      const dw = rot ? vt.height : vt.width, dh = rot ? vt.width : vt.height;           /* upright size */\n      let cw = dw, ch = dh; if (fp.aspect){ if (dw / dh > fp.aspect) cw = dh * fp.aspect; else ch = dw / fp.aspect; }\n      fpCtx.save(); fpCtx.scale(fp.w / cw, fp.h / ch); fpCtx.translate(cw / 2, ch / 2); fpCtx.rotate(info.rotation * Math.PI / 180);\n      fpCtx.drawImage(f, -vt.width / 2, -vt.height / 2, vt.width, vt.height); fpCtx.restore(); f.close();\n      const px = fpCtx.getImageData(0, 0, fp.w, fp.h).data, g = new Uint8Array(fp.w * fp.h);\n      for (let j = 0, k = 0; j < px.length; j += 4, k++) g[k] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;\n      fpBuf.push(g); fpTimes.push(t);\n    };\n    const onFrame = f => {\n      if (fp){ fpFrame(f); return; }\n      const t = (f.timestamp / 1e6); outN++;\n      if (quick && !keyOnly){ if (t < sampleNext){ f.close(); return; } sampleNext = t + 1; }   /* sparse keyframes: sample one frame a second */\n      /* shrink the full-size frame once (into the thumbnail ring), then make the 64x64 comparison copy from that small image */\n      const rc = ring[idx % R], rx = rc.getContext(\"2d\");\n      rx.save(); rx.translate(tw / 2, th / 2); rx.rotate(info.rotation * Math.PI / 180);\n      const w = rot ? th : tw, h = rot ? tw : th; rx.drawImage(f, -w / 2, -h / 2, w, h); rx.restore();\n      f.close();\n      sx.drawImage(rc, 0, 0, S, S);\n      const px = sx.getImageData(0, 0, S, S).data, g = new Float32Array(S * S);\n      for (let j = 0, k = 0; j < px.length; j += 4, k++) g[k] = px[j] * 0.299 + px[j + 1] * 0.587 + px[j + 2] * 0.114;\n      let diff = 0; if (prev){ for (let k = 0; k < g.length; k++) diff += Math.abs(g[k] - prev[k]); diff /= g.length; }\n      d.push(diff); ft.push(t); prev = g; if (firstT === null) firstT = t;\n      let still = false;\n      if (anchor){ let tot = 0, worst = 0;\n        for (let by = 0; by < S; by += 8) for (let bx = 0; bx < S; bx += 8){ let bs = 0; for (let y = by; y < by + 8; y++) for (let x = bx; x < bx + 8; x++){ const k = y * S + x; bs += Math.abs(g[k] - anchor[k]); } tot += bs; if (bs > worst) worst = bs; }\n        still = tot / (S * S) < 1.5 && worst / 64 < 6; }\n      if (!still){ if (anchor) closeStill(idx - 1, false); anchor = g; aT = t; }\n      lastT = t;\n      rtime[idx % R] = t; idx++;\n      if (!quick && idx - 9 >= 1) judge(idx - 9);\n    };\n    let failed = null;\n    const dec = new VideoDecoder({ output: onFrame, error: err => { failed = err; } });\n    dec.configure(vt.noDesc ? { codec: info.codec, codedWidth: vt.width, codedHeight: vt.height } : { codec: info.codec, description: vt.config.bytes, codedWidth: vt.width, codedHeight: vt.height });\n    let lastPost = 0, i = seg ? seg.from : 0;\n    const end = seg ? seg.to : n, total = end - i;\n    if (keyOnly){\n      for (let q = 0; q < keyIdx.length && !failed; q++){\n        const k = keyIdx[q], buf = new Uint8Array(await blob.slice(vt.offs[k], vt.offs[k] + vt.sizes[k]).arrayBuffer());\n        while (dec.decodeQueueSize > 8 && !failed) await new Promise(r => setTimeout(r, 2));\n        dec.decode(new EncodedVideoChunk({ type: \"key\", timestamp: Math.round((vt.cts[k] - base) / ts * 1e6), duration: 0, data: buf }));\n        const now = Date.now(); if (now - lastPost > 400){ lastPost = now; post({ progress: q / keyIdx.length }); }\n      }\n      i = n;\n    }\n    while (i < end && !failed){\n      let j = i, bytes = 0;                                   /* read a run of back-to-back samples in one go */\n      while (j < end && bytes < 8e6 && (j === i || vt.offs[j] === vt.offs[j - 1] + vt.sizes[j - 1])) bytes += vt.sizes[j++];\n      const buf = new Uint8Array(await blob.slice(vt.offs[i], vt.offs[i] + bytes).arrayBuffer());\n      let o = 0;\n      for (let k = i; k < j; k++){\n        while (dec.decodeQueueSize > 24 && !failed) await new Promise(r => setTimeout(r, 2));\n        dec.decode(new EncodedVideoChunk({ type: vt.key[k] ? \"key\" : \"delta\", timestamp: Math.round((vt.cts[k] - base) / ts * 1e6), duration: 0, data: buf.subarray(o, o + vt.sizes[k]) }));\n        o += vt.sizes[k];\n      }\n      i = j;\n      const now = Date.now(); if (now - lastPost > 400){ lastPost = now; post({ progress: outN / total, outN }); }\n    }\n    if (!failed) await dec.flush().catch(err => { failed = err; });\n    try { dec.close(); } catch (_) {}\n    if (failed && (seg || outN < (keyOnly ? keyIdx.length : n) * 0.5)) throw new Error(\"the video couldn't be decoded (\" + (failed.message || failed) + \")\");\n    if (fp){\n      const order = fpTimes.map((t, k) => k).sort((a, b) => fpTimes[a] - fpTimes[b]), N = fp.w * fp.h, all = new Uint8Array(order.length * N);\n      order.forEach((k, j) => all.set(fpBuf[k], j * N));\n      const times = Float32Array.from(order.map(k => fpTimes[k]));\n      self.postMessage({ done: true, decoded: true, fp: all, times, w: fp.w, h: fp.h, outN }, [all.buffer, times.buffer]);\n      return;\n    }\n    if (!quick) for (let k = Math.max(1, idx - 8); k < idx; k++) judge(k);\n    if (anchor) closeStill(idx - 1, true);\n    const stillOut = [];\n    for (const st of stills) stillOut.push({ start: +st.start.toFixed(2), end: +st.end.toFixed(2), jpg: await st.canvas.convertToBlob({ type: \"image/jpeg\", quality: 0.8 }) });\n    /* keep the strongest moments (all irregular keyframes stay) */\n    let keep = seg ? cands.slice() : cands.filter(c => /keyframe/.test(c.kind)).concat(cands.filter(c => !/keyframe/.test(c.kind)).sort((a, b) => b.score - a.score)).slice(0, maxCands).sort((a, b) => a.t - b.t);\n    const out = [];\n    for (const c of keep){ const blob2 = await c.canvas.convertToBlob({ type: \"image/jpeg\", quality: 0.8 }); out.push({ t: c.t, kind: c.kind, score: c.score, change: c.change, base: c.base, jpg: blob2 }); }\n    post({ done: true, decoded: true, quick, outN, stills: stillOut, longestStill: +longest.toFixed(2), framesDecoded: idx, motionMedian: +med(d.slice(1)).toFixed(1), cands: out, total: cands.length, thumb: { w: tw * 4 + 12, h: th }, diffs: e.data.diffs ? d.slice() : undefined, dtimes: e.data.diffs ? ft.slice() : undefined });\n  } catch (err) { post({ error: String((err && err.message) || err) }); }\n};\n";
 /* still-image check: long-form clips padded with a frozen picture */
 const CS_STILL_MIN = 60, CS_LONG_CLIP = 40 * 60;          /* seconds: a still of 1 min+ is flagged in clips of 40 min+ */
 const CS_QUICK_OVER = Infinity;                      /* every clip gets the full frame-by-frame scan (set a number of seconds to bring back the quick scan for long clips) */
@@ -4033,6 +4065,333 @@ $("csReset").addEventListener("click", () => {
 });
 $("csStop").addEventListener("click", () => { if (csCtl) csCtl.abort(); });
 $("csPw").addEventListener("submit", e => { e.preventDefault(); const v = $("csPwIn").value; if (!v) return; tcPass = v; $("csPwIn").value = ""; const o = csPending || {}; csPending = null; csRun(o.only, o.full); });
+/* ---------- EDL/XML Check: does the uploaded EDL / XML really belong to this golden edit? ----------
+   Everything is measured here in the browser against the task's golden edit and source clips:
+   - length: the file's timeline must be as long as the golden edit (to about two frames);
+   - clips: every clip the file names must be one of the task's source clips;
+   - shots: the golden edit's frames must match the source frames the file points to; when they don't, every source
+     clip is searched to find where the shot really comes from (another moment, another clip, another speed);
+   - cut points: from a frame-by-frame scan of the golden edit, each of the file's edit points must land on a visible
+     change at that frame; when the golden edit's cut is a few frames away, that is reported (the shot's length differs);
+     a static shot whose cut can't be seen passes as long as its edit points line up;
+   - extra cuts: the golden edit must not cut where the file says the shot carries on;
+   - freeze frames must really be still; EDL and XML must agree with each other when both are uploaded.
+   Only shots the measurements say don't match go to Claude, as golden-edit frames next to the file's source frames. */
+let fcBusy = false, fcCtl = null, fcPending = false, fcCache = null;
+function fcStat(txt, err){ const e = $("fcStat"); e.textContent = txt; e.classList.toggle("err", !!err); }
+const FC_IDLE = "Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.";
+const fcFmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = t - m * 60; return String(m).padStart(2, "0") + ":" + s.toFixed(2).padStart(5, "0"); };
+const fcNorm = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+/* does the golden frame show the source frame, possibly zoomed in (up to about 3.4x)? Editors' zooms can be big, and a
+   zoom made with some effects isn't in the exported file at all, so the search range is wider than the prompt pipeline's */
+function fcZoomMatch(src, gold){
+  const W0 = src.width, H0 = src.height, k = Math.sqrt(3200 / (W0 * H0)), w1 = Math.max(24, Math.round(W0 * k)), h1 = Math.max(24, Math.round(H0 * k)), w2 = w1 * 2, h2 = h1 * 2;
+  const g = (c, w, h) => tsGray(c, 0, W0, H0, w, h), A1 = g(src, w1, h1), B1 = g(gold, w1, h1), A2 = g(src, w2, h2), B2 = g(gold, w2, h2);
+  const same = tsZErr(A2, B2, w2, h2, 1, w2 / 2, h2 / 2, 0.5);
+  if (same < 6) return { same, e: same, s: 1 };                                 /* already the same picture: no zoom search needed */
+  const c = tsZoomSearch(A1, B1, w1, h1, 1.03, 3.4, 0.05, null, 0.5);
+  const z = tsZoomSearch(A2, B2, w2, h2, Math.max(1.01, c.s - 0.05), c.s + 0.05, 0.01, { cx: c.cx * 2, cy: c.cy * 2 }, 0.5);
+  return { same, e: z.e, s: z.s };
+}
+/* frames at the given times, centre-cropped to W x H (the golden edit's shape), so golden and source frames line up */
+async function fcGrab(url, times, W, H, sig){
+  const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; const out = [];
+  try {
+    await tsWait(v, "loadedmetadata", 60000, sig);
+    const ar = W / H, vw = v.videoWidth, vh = v.videoHeight; let sw = vw, sh = vw / ar; if (sh > vh){ sh = vh; sw = vh * ar; }
+    for (const t of times){ v.currentTime = Math.min(v.duration - 0.05, Math.max(0, t)); await tsWait(v, "seeked", 30000, sig);
+      const c = document.createElement("canvas"); c.width = W; c.height = H; c.getContext("2d").drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H); out.push(c); }
+  } finally { v.removeAttribute("src"); v.load(); }
+  return out;
+}
+/* EDL timecode counts 30 frames a second, but phone footage runs at 29.97: convert to real seconds */
+function fcNtsc(events, fps){
+  const nom = Math.round(fps); if (Math.abs(fps - nom * 1000 / 1001) > 0.01) return events;
+  const k = 1001 / 1000; return events.map(e => ({ ...e, r0: e.r0 * k, r1: e.r1 * k, s0: e.s0 * k, s1: e.s1 * k }));
+}
+async function fcRun(){
+  if (fcBusy) return;
+  const task = cur, v = V();
+  if (!task){ fcStat("Pick a task first (or Manual, for files you upload yourself).", true); return; }
+  if (!v.gold){ fcStat("Upload the golden edit first.", true); return; }
+  if (!v.clips.length){ fcStat("Upload the source clips first: each shot is checked against them.", true); return; }
+  fcBusy = true; fcCtl = new AbortController(); const sig = fcCtl.signal;
+  $("fcRun").disabled = true; $("fcStop").hidden = false; $("fcPw").hidden = true;
+  const mine = () => cur === task, prog = m => { if (mine()) fcStat(m + "…"); };
+  try {
+    let edlText = null, xmlText = null;
+    try { prog("Reading the EDL"); edlText = await tsEdlText(task, sig); } catch (e) { if (e.name === "AbortError") throw e; }
+    try { prog("Reading the XML"); xmlText = await tsXmlText(task, sig); } catch (e) { if (e.name === "AbortError") throw e; }
+    if (!edlText && !xmlText) throw new Error("This task has no EDL or XML yet. Upload one (or both) first.");
+    const clips = v.clips.slice();
+    /* the measurements are kept for this tab, so a second press (e.g. after entering the password) goes straight to Claude */
+    const key = [task.key, v.gold.url, clips.map(c => c.url).join(","), edlText ? hashText(edlText) : "", xmlText ? hashText(xmlText) : ""].join("|");
+    const measureAll = async () => {
+    /* the golden edit: its frame rate, length and a change value for every frame, plus small fingerprints */
+    prog("Reading the golden edit");
+    const goldBlob = new Blob([await tsBytes(v.gold.url, sig, () => {})]);
+    const scan = await csWorker(goldBlob, sig, m => { if (m.progress != null) prog("Scanning the golden edit frame by frame " + Math.round(m.progress * 100) + "%"); }, { full: true, thumbW: 48, maxCands: 1, diffs: true });
+    if (!scan.decoded || !scan.diffs) throw new Error("The golden edit couldn't be decoded in this browser" + (scan.reason ? " (" + scan.reason + ")" : ""));
+    const info = scan.info, gfps = info.fps || 30, gdur = info.duration, D = scan.diffs, DT = scan.dtimes;
+    const rot = (info.rotation || 0) % 180 !== 0, aspect = rot ? info.height / info.width : info.width / info.height;
+    prog("Matching to source clips: reading the golden edit");
+    const G = await tsFingerprint(goldBlob, sig, aspect, 10, () => {});
+    let GB = null; try { GB = tsBands(await tsDecode16k(await goldBlob.arrayBuffer(), gdur + 1)); } catch (e) { if (e.name === "AbortError") throw e; }
+    const SB = new Array(clips.length).fill(null);
+    const srcs = new Array(clips.length).fill(null), pct = new Array(clips.length).fill(0), warn = [];
+    const show = () => prog("Matching to source clips: reading " + clips.length + " clip" + (clips.length === 1 ? "" : "s") + " " + Math.round(pct.reduce((a, b) => a + b, 0) / clips.length * 100) + "%");
+    let next = 0; const pool = Math.max(1, Math.min(clips.length, (csTune && csTune.w) || 3));
+    await Promise.all(Array.from({ length: pool }, async () => {
+      while (next < clips.length){
+        const ci = next++, c = clips[ci];
+        try { const bytes = await tsBytes(c.url, sig, () => {}); srcs[ci] = await tsFingerprint(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
+          if (GB && bytes.byteLength < 6e8){ try { SB[ci] = tsBands(await tsDecode16k(bytes, srcs[ci].dur + 1)); } catch (e) { if (e.name === "AbortError") throw e; } } }
+        catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + (e.message || e) + ")"); }
+        pct[ci] = 1; show();
+      }
+    }));
+    if (!srcs.some(Boolean)) throw new Error("None of the source clips could be read in this browser.");
+    /* frame helpers on the golden edit's per-frame change list (D[i] = change from frame i-1 to frame i) */
+    const fIdx = t => tsNear(DT, t + 0.25 / gfps);
+    /* the change at frame j against the frames before it and after it, each side on its own: a cut into (or out of)
+       fast motion still stands out from the calm side, while motion alone doesn't stand out from either */
+    const side = (a, b) => { const x = []; for (let q = a; q <= b; q++) if (q >= 1 && q < D.length) x.push(D[q]); x.sort((p, q) => p - q); return x.length ? x[x.length >> 1] : 0; };
+    const peak = j => { if (j < 1 || j >= D.length) return { d: 0, lo: 1, hi: 1 }; const pre = side(j - 6, j - 2), post = side(j + 2, j + 6);
+      return { d: D[j], lo: Math.max(0.8, Math.min(pre, post)), hi: Math.max(0.8, Math.max(pre, post)) }; };
+    const vis = j => { const x = peak(j); return x.d > 3 && x.d > 2.5 * x.lo; };                /* a cut at this frame */
+    const clean = j => { const x = peak(j); return x.d > 4 && x.d > 3 * x.hi; };                 /* a cut that motion can't explain */
+    const files = [];
+    const checkFile = (kind, events, fileFps) => {
+      const ev = fcNtsc(events.filter(e => e.video !== false), gfps).sort((a, b) => a.r0 - b.r0);
+      const rows = tsEdlCheck({ events: ev, fps: fileFps }, G, srcs, clips);
+      const res = { kind, n: rows.length, issues: [], notes: [], shots: { ok: 0, still: 0, scaled: 0, bad: 0, unsure: 0 }, cuts: { expected: 0, exact: 0, hidden: 0, off: 0 } };
+      const issue = (o) => res.issues.push(o);
+      /* length */
+      const end = Math.max(...ev.map(e => e.r1)), dl = end - gdur;
+      res.len = { file: end, gold: gdur, ok: Math.abs(dl) <= 2.5 / gfps + 0.02 };
+      if (!res.len.ok) issue({ t: Math.min(end, gdur), type: "length", sev: "high", label: "Length", text: "The file's timeline is " + fcFmt(end) + " long but the golden edit is " + fcFmt(gdur) + " (" + (dl > 0 ? "+" : "") + dl.toFixed(2) + " s)." });
+      /* clips named in the file */
+      const missing = [...new Set(rows.filter(r => r.ci < 0).map(r => r.clip || "(unnamed)"))];
+      res.missing = missing;
+      missing.forEach(n => issue({ t: (rows.find(r => r.clip === n) || {}).r0 || 0, type: "clip", sev: "high", label: "Clip not in task", text: "The file uses \"" + n + "\", which isn't one of this task's source clips (" + clips.map(c => stem(c.name)).join(", ") + ")." }));
+      /* each shot against its source */
+      rows.forEach((r, i) => {
+        r.idx = i + 1;
+        if (r.ci < 0) return;
+        const scaled = (r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT;
+        if (r.status === "confirmed"){ res.shots.ok++; return; }
+        if (r.status === "consistent"){ res.shots.still++; return; }
+        if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; return; }
+        if (scaled){ res.shots.scaled++; return; }                                 /* zoomed in the edit: frame-for-frame comparison doesn't apply; its cut points still do */
+        /* contradicted: where does this part of the golden edit really come from? */
+        const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.1 && G.times[k] <= r.r1 - 0.1) ks.push(k);
+        const m = ks.length >= 3 ? tsMatchShot(G, ks.length > 20 ? ks.filter((_, q) => q % Math.ceil(ks.length / 20) === 0) : ks, srcs) : null;
+        const start = m ? m.sMid - (m.gq - r.r0) * m.r : null;
+        let found = "", alt = false;
+        if (m && m.ok){
+          if (m.ci !== r.ci){ found = "the golden edit's frames match " + stem(clips[m.ci].name) + " at " + fcFmt(start) + ", not " + stem(clips[r.ci].name); alt = true; }
+          else if (Math.abs(start - r.s0) > 0.3){ found = "the golden edit's frames match " + stem(clips[m.ci].name) + " at " + fcFmt(start) + ", not " + fcFmt(r.s0) + " as the file says (" + (start - r.s0 > 0 ? "+" : "") + (start - r.s0).toFixed(2) + " s)"; alt = true; }
+          else if (!m.still && Math.abs(m.r - r.speed) > 0.15 * Math.max(r.speed, 0.2)){ found = "the golden edit plays this at about " + m.r.toFixed(2) + "x, the file says " + r.speed.toFixed(2) + "x"; alt = true; }
+          else { res.shots.ok++; return; }                                       /* a closer search matches what the file says */
+        } else found = "the golden edit's frames don't match the file's source frames, and this shot wasn't found in any clip (it may be heavily styled)";
+        r.found = found; r.alt = alt; r.m = m; r.start = start;
+        res.doubt = (res.doubt || []).concat(r);
+      });
+      /* sound: in a static shot the pictures a few seconds apart look alike, but what's said doesn't. The golden edit's
+         loudness pattern over the shot is compared with the clip's at the moment the file names; when it doesn't match,
+         the clip is searched for where that sound really is. Flagged only when it clearly matches somewhere else
+         (voiceover or music over a shot just means the sound can't be used there). */
+      res.audio = { ok: 0, off: 0, na: 0 };
+      if (GB) rows.forEach(r => {
+        if (r.ci < 0 || r.doubt || !SB[r.ci] || !(r.speed >= 0.3 && r.speed <= 3) || r.r1 - r.r0 < 1.2){ res.audio.na++; return; }
+        const S = SB[r.ci], a = Math.ceil((r.r0 + 0.25) * 20), b = Math.floor((r.r1 - 0.25) * 20);
+        const corr = off => { const gv = [], sv = [];
+          for (let f = a; f < b && f < GB.n; f++){ const s = Math.round((r.s0 + off + (f / 20 - r.r0) * r.speed) * 20); if (s < 0 || s >= S.n) continue; gv.push(GB.v[f * 7 + 6]); sv.push(S.v[s * 7 + 6]); }
+          if (gv.length < 16) return null; const mg = gv.reduce((x, y) => x + y, 0) / gv.length, ms = sv.reduce((x, y) => x + y, 0) / sv.length;
+          let n = 0, dg = 0, ds = 0; for (let i = 0; i < gv.length; i++){ const p = gv[i] - mg, q = sv[i] - ms; n += p * q; dg += p * p; ds += q * q; }
+          return dg > 1 && ds > 1 ? n / Math.sqrt(dg * ds) : null; };
+        const c0 = corr(0); if (c0 == null){ res.audio.na++; return; }
+        if (c0 >= 0.5){ res.audio.ok++; return; }
+        let best = null; for (let off = -15; off <= 15; off += 0.05){ if (Math.abs(off) < 0.2) continue; const c = corr(off); if (c != null && (!best || c > best.c)) best = { off, c }; }
+        if (best && best.c >= 0.75 && best.c - c0 >= 0.35){ res.audio.off++; r.audioOff = best.off;
+          issue({ t: r.r0, type: "audio", sev: "high", label: "Wrong moment (sound)", text: "Shot " + r.idx + " (" + fcFmt(r.r0) + "-" + fcFmt(r.r1) + "): the file says " + stem(clips[r.ci].name) + " from " + fcFmt(r.s0) + ", but what's heard in the golden edit there is in the clip " + Math.abs(best.off).toFixed(2) + " s " + (best.off > 0 ? "later" : "earlier") + ", from " + fcFmt(r.s0 + best.off) + "." });
+          if (r.status === "consistent" || r.status === "confirmed"){ if (r.status === "consistent") res.shots.still--; else res.shots.ok--; res.shots.bad++; } }
+        else res.audio.na++;
+      });
+      /* cut points */
+      for (let i = 1; i < rows.length; i++){
+        const A = rows[i - 1], B = rows[i];
+        if (Math.abs(A.r1 - B.r0) > 1.5 / gfps){ res.notes.push("There is a " + (B.r0 - A.r1).toFixed(2) + " s gap in the file's timeline at " + fcFmt(A.r1) + "."); continue; }
+        const same = A.ci === B.ci && A.ci >= 0, cont = same && Math.abs(B.s0 - A.s1) <= 0.08 * Math.max(1, A.speed || 1);
+        const scaleJump = Math.abs(Math.log((B.sc0 || 100) / (A.sc1 || A.sc0 || 100))) >= Math.log(1.02);
+        if (cont && !scaleJump) continue;                                      /* same footage carrying on (e.g. only the speed changes): no visible cut expected */
+        res.cuts.expected++;
+        const j = fIdx(B.r0);
+        if (vis(j) || vis(j - 1) || vis(j + 1)){ res.cuts.exact++; continue; }
+        let best = null; const others = rows.slice(1).map(q => fIdx(q.r0)).filter(q => q !== j);
+        for (let k = -15; k <= 15; k++){ if (Math.abs(k) <= 1 || others.some(q => Math.abs(q - (j + k)) <= 2) || !clean(j + k)) continue;   /* never another of the file's own cuts */
+          const x = peak(j + k), r = x.d / x.hi; if (!best || r > best.r) best = { k, r }; }
+        if (best){ res.cuts.off++; const fr = best.k;
+          issue({ t: B.r0, type: "cut", sev: "high", label: "Cut point off", text: "The file cuts to shot " + B.idx + " at " + fcFmt(B.r0) + ", but the golden edit cuts " + Math.abs(fr) + " frame" + (Math.abs(fr) === 1 ? "" : "s") + " " + (fr > 0 ? "later" : "earlier") + " (" + fcFmt(DT[j + fr]) + "), so shot " + (fr > 0 ? A.idx : B.idx) + " is " + (Math.abs(fr) / gfps).toFixed(2) + " s longer in the golden edit." }); }
+        else res.cuts.hidden++;                                                /* the two sides look alike (a static shot): fine as long as nothing says otherwise */
+      }
+      /* extra cuts: a clear cut in the golden edit where the file says the shot carries on */
+      const bounds = rows.slice(1).map(r => fIdx(r.r0));
+      for (let j = 3; j < D.length - 3; j++){
+        const x = peak(j); if (!(x.d > 8 && x.d > 5 * x.hi)) continue;
+        if (bounds.some(b => Math.abs(b - j) <= 2)) continue;
+        const t = DT[j], r = rows.find(q => t > q.r0 + 0.1 && t < q.r1 - 0.1); if (!r || r.ci < 0 || !srcs[r.ci]) continue;
+        if ((r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT || r.speed < 0.02 || r.status === "contradicted") continue;
+        const S = srcs[r.ci], kb = tsNear(G.times, t - 0.15), ka = tsNear(G.times, t + 0.15);
+        const at = gt => r.s0 + (gt - r.r0) * r.speed, eb = tsNearMin(G, kb, S, at(G.times[kb])), ea = tsNearMin(G, ka, S, at(G.times[ka]));
+        if (eb < 0.35 && ea > 0.5 && ea > 2 * eb) issue({ t, type: "extra", sev: "high", label: "Extra cut", text: "The golden edit cuts at " + fcFmt(t) + ", in the middle of shot " + r.idx + ", where the file says " + stem(clips[r.ci].name) + " carries on: the golden edit has an edit the file doesn't." });
+      }
+      /* freeze frames */
+      rows.filter(r => r.speed < 0.02 && r.r1 - r.r0 > 0.2).forEach(r => {
+        const a = fIdx(r.r0) + 2, b = fIdx(r.r1) - 2; let mx = 0; for (let j = a; j <= b; j++) mx = Math.max(mx, D[j] || 0);
+        if (mx > 2) issue({ t: r.r0, type: "freeze", sev: "high", label: "Not frozen", text: "The file says shot " + r.idx + " is a freeze frame, but the golden edit's picture moves there." });
+      });
+      res.rows = rows;
+      return res;
+    };
+    if (xmlText){ const x = tsParseXML(xmlText); if (x.events.length) files.push(checkFile("XML", x.events, x.fps)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
+    if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps))); else warn.push("the EDL had no edits the app could read"); }
+    if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
+    /* EDL and XML against each other */
+    let cross = null;
+    if (files.length === 2){
+      const X = files[0].rows, E = files[1].rows, diffs = [], fr = 1.5 / gfps;
+      if (X.length !== E.length) diffs.push("The XML has " + X.length + " shots and the EDL has " + E.length + ".");
+      for (let i = 0; i < Math.min(X.length, E.length) && diffs.length < 8; i++){
+        const a = X[i], b = E[i], what = [];
+        if (Math.abs(a.r0 - b.r0) > fr || Math.abs(a.r1 - b.r1) > fr) what.push("its timing (" + fcFmt(a.r0) + "-" + fcFmt(a.r1) + " vs " + fcFmt(b.r0) + "-" + fcFmt(b.r1) + ")");
+        if (fcNorm(a.clip) !== fcNorm(b.clip)) what.push("its clip (" + stem(a.clip) + " vs " + stem(b.clip) + ")");
+        else if (Math.abs(a.s0 - b.s0) > 2 / gfps) what.push("its source in-point (" + fcFmt(a.s0) + " vs " + fcFmt(b.s0) + ")");
+        if (Math.abs(a.speed - b.speed) > 0.03 * Math.max(a.speed, 0.1)) what.push("its speed (" + a.speed.toFixed(2) + "x vs " + b.speed.toFixed(2) + "x)");
+        if (what.length) diffs.push("Shot " + (i + 1) + " differs in " + what.join(", ") + ".");
+      }
+      cross = { ok: !diffs.length, diffs };
+    }
+    files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
+    files.forEach(f => { delete f.doubt; });
+    return { files, cross, warn, gdur, aspect };
+    };
+    let M;
+    if (fcCache && fcCache.key === key) M = structuredClone(fcCache.M);
+    else { M = await measureAll(); fcCache = { key, M: structuredClone(M) }; }
+    const { files, cross, warn, gdur, aspect } = M;
+    const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
+    /* Claude looks at the doubtful shots: golden-edit frames next to the file's source frames */
+    const doubt = []; files.forEach(f => f.rows.filter(r => r.doubt).forEach(r => doubt.push({ f, r })));
+    let claude = null;
+    /* first, without Claude: grab the golden edit's frames and the file's source frames for each doubtful shot and
+       compare them allowing a zoom; a match means the file is right and the shot was zoomed in the edit (EDLs never
+       record zooms, and an XML may not when the zoom came from another effect) */
+    for (const d of doubt.slice()){
+      const r = d.r, ts = [r.r0 + 0.12, (r.r0 + r.r1) / 2, r.r1 - 0.12], ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
+      prog("Comparing doubtful shots frame by frame");
+      try { r.gf = await fcGrab(v.gold.url, ts, FW, FH, sig); r.sf = await fcGrab(clips[r.ci].url, ss, FW, FH, sig); } catch (e) { if (e.name === "AbortError") throw e; continue; }
+      const z = [];                                                                /* stop as soon as two frames agree, or two disagree */
+      for (let q = 0; q < r.gf.length; q++){ if (!r.sf[q]) continue; z.push(fcZoomMatch(r.sf[q], r.gf[q]));
+        const okN = z.filter(x => Math.min(x.e, x.same) < 8).length; if (okN >= 2 || z.length - okN >= 2) break; await new Promise(res => setTimeout(res, 0)); }
+      const good = z.filter(x => Math.min(x.e, x.same) < 8);
+      r.zm = z.map(x => [+x.s.toFixed(2), +x.e.toFixed(1), +x.same.toFixed(1)]);
+      if (good.length >= 2){
+        const zs = good.map(x => x.e < x.same ? x.s : 1).sort((a, b) => a - b)[good.length >> 1];
+        d.f.shots.scaled++; d.f.notes.push("Shot " + r.idx + " (" + fcFmt(r.r0) + ") is the right footage" + (zs > 1.04 ? ", zoomed in about " + zs.toFixed(2) + "x in the edit" + (d.f.kind === "XML" ? " (the XML doesn't record that zoom)" : "") : "") + ".");
+        doubt.splice(doubt.indexOf(d), 1);
+      }
+    }
+    if (doubt.length){
+      if (!tcPass){ fcPending = true; $("fcPw").hidden = false; $("fcPwIn").focus(); throw Object.assign(new Error("Enter the check password so Claude can look at " + doubt.length + " doubtful shot" + (doubt.length === 1 ? "" : "s") + "."), { pw: true }); }
+      prog("Asking Claude to look at " + doubt.length + " doubtful shot" + (doubt.length === 1 ? "" : "s"));
+      const items = doubt.slice(0, 12).map((d, q) => ({ ...d, id: q + 1 }));
+      const rowsImg = [];
+      for (const it of items){
+        const r = it.r, ts = [r.r0 + 0.12, (r.r0 + r.r1) / 2, r.r1 - 0.12], ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
+        const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf = r.sf || await fcGrab(clips[r.ci].url, ss, FW, FH, sig);
+        rowsImg.push({ id: it.id, gf, sf });
+      }
+      const sheets = [];
+      for (let p = 0; p < rowsImg.length; p += 3){
+        const part = rowsImg.slice(p, p + 3), fw = Math.max(...part.flatMap(x => x.gf.concat(x.sf)).map(c => c.width)), fh = Math.max(...part.flatMap(x => x.gf.concat(x.sf)).map(c => c.height));
+        const c = document.createElement("canvas"); c.width = 70 + 6 * (fw + 6) + 24; c.height = part.length * (fh + 34) + 8; const g = c.getContext("2d");
+        g.fillStyle = "#111"; g.fillRect(0, 0, c.width, c.height); g.font = "bold 15px sans-serif";
+        part.forEach((x, q) => { const y = 8 + q * (fh + 34);
+          g.fillStyle = "#ffd60a"; g.fillText("#" + x.id, 10, y + 20);
+          g.fillStyle = "#9cf"; g.fillText("GOLDEN", 70, y + 16); g.fillText("FILE SAYS", 70 + 3 * (fw + 6) + 24, y + 16);
+          x.gf.forEach((f, k) => g.drawImage(f, 70 + k * (fw + 6), y + 22));
+          x.sf.forEach((f, k) => g.drawImage(f, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), y + 22)); });
+        sheets.push(c.toDataURL("image/jpeg", 0.85).split(",")[1]);
+      }
+      const body = { duration: gdur, sheets, items: items.map(it => ({ id: it.id, kind: it.f.kind, t0: it.r.r0, t1: it.r.r1, clip: stem(clips[it.r.ci].name), s0: it.r.s0, s1: it.r.s1, speed: it.r.speed, found: it.r.found })) };
+      try {
+        const res = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass }, body: JSON.stringify(body), signal: sig });
+        if (res.status === 401){ tcPass = ""; fcPending = true; $("fcPw").hidden = false; throw Object.assign(new Error("Wrong password. Try again."), { pw: true }); }
+        if (res.status === 404) throw new Error("the api/verify.js file is missing from the deployment");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+        claude = data; const byId = {}; (data.report.items || []).forEach(x => { byId[x.id] = x; });
+        items.forEach(it => { it.r.claude = byId[it.id] || null; });
+      } catch (e) { if (e.name === "AbortError" || e.pw) throw e; warn.push("Claude couldn't look at the doubtful shots (" + (e.message || e) + "), so they're judged on the measurements alone"); }
+    }
+    /* final word on each doubtful shot: a mismatch needs the measurement and, when Claude looked, Claude agreeing */
+    doubt.forEach(({ f, r }) => {
+      const c = r.claude, cv = c && c.verdict;
+      const where = stem(clips[r.ci].name) + " " + fcFmt(r.s0) + "-" + fcFmt(r.s1);
+      if (cv === "match"){ f.shots.ok++; f.notes.push("Shot " + r.idx + " (" + fcFmt(r.r0) + ") measured as different, but its frames look the same as the file's source (" + c.reason + ")."); return; }
+      if (cv === "mismatch" || (r.alt && cv !== "match")){ f.shots.bad++;
+        f.issues.push({ t: r.r0, type: "shot", sev: "high", label: r.found.includes("speed") ? "Wrong speed" : r.found.includes(", not " + stem(clips[r.ci].name)) ? "Wrong clip" : "Wrong moment",
+          text: "Shot " + r.idx + " (" + fcFmt(r.r0) + "-" + fcFmt(r.r1) + "): the file says " + where + ", but " + r.found + "." + (c ? " Claude: " + c.reason : "") }); return; }
+      f.shots.unsure++;
+      f.notes.push("Shot " + r.idx + " (" + fcFmt(r.r0) + ") couldn't be confirmed against " + where + (c ? " (Claude: " + c.reason + ")" : "") + ".");
+    });
+    /* verdict per file */
+    files.forEach(f => {
+      f.issues.sort((a, b) => a.t - b.t);
+      const high = f.issues.filter(x => x.sev === "high").length, checked = f.shots.ok + f.shots.still + f.shots.bad;
+      const bad = f.missing.length >= Math.max(1, Math.ceil(0.5 * new Set(f.rows.map(r => r.clip)).size)) || !f.len.ok && Math.abs(f.len.file - f.len.gold) > 1 || f.shots.bad > Math.max(2, 0.3 * f.n) || f.cuts.off > Math.max(2, 0.3 * f.cuts.expected);
+      f.verdict = checked < 0.5 * f.n && !high ? "unsure" : bad ? "bad" : high === 0 ? "ok" : "mostly";
+    });
+    task.fcRes = { at: Date.now(), files, cross, warn, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
+    if (mine()){ fcRender(); fcStat("Done. Click a time to play that moment in the golden edit."); }
+  } catch (e) {
+    if (e.name === "AbortError"){ if (mine()) fcStat("Stopped."); }
+    else if (e.pw){ if (mine()) fcStat(e.message, true); }
+    else if (mine()) fcStat((e.message || String(e)), true);
+  } finally {
+    fcBusy = false; fcCtl = null; $("fcRun").disabled = false; $("fcStop").hidden = true;
+  }
+}
+function fcRender(){
+  const out = $("fcOut"), R = cur && cur.fcRes;
+  if (!R){ out.innerHTML = ""; return; }
+  const V2 = { ok: ["raw", "Matches"], mostly: ["possibly_edited", "Mostly matches"], bad: ["pre_edited", "Doesn't match"], unsure: ["unsure", "Can't tell"] };
+  const li = (cls, t) => '<li class="' + cls + '">' + t + "</li>";
+  const card = f => {
+    const [cls, word] = V2[f.verdict], s = f.shots, c = f.cuts;
+    const facts = [
+      li(f.len.ok ? "ok" : "bad", "Length: " + fcFmt(f.len.file) + (f.len.ok ? ", same as the golden edit" : " vs the golden edit's " + fcFmt(f.len.gold))),
+      li(f.missing.length ? "bad" : "ok", f.missing.length ? f.missing.length + " clip name" + (f.missing.length === 1 ? "" : "s") + " not found among this task's clips" : "All clips it names are this task's clips"),
+      li(s.bad ? "bad" : (s.unsure ? "warn" : "ok"), "Shots: " + (s.ok + s.still + s.scaled) + " of " + f.n + " match their source" + (s.still || s.scaled ? " (" + [s.ok ? s.ok + " frame for frame" : "", s.still ? s.still + " static, matched by length" : "", s.scaled ? s.scaled + " zoomed in the edit, matched by cut points" : ""].filter(Boolean).join(", ") + ")" : "") + (s.bad ? "; " + s.bad + " don't" : "") + (s.unsure ? "; " + s.unsure + " couldn't be checked" : "")),
+      li(c.off ? "bad" : "ok", "Cut points: " + (c.exact + c.hidden) + " of " + c.expected + " line up exactly" + (c.hidden ? " (" + c.hidden + " between near-identical frames)" : "") + (c.off ? "; " + c.off + " off by a few frames" : ""))
+    ];
+    if (f.audio && f.audio.ok + f.audio.off) facts.push(li(f.audio.off ? "bad" : "ok", "Sound: " + f.audio.ok + " shot" + (f.audio.ok === 1 ? "" : "s") + " confirmed by what's heard" + (f.audio.off ? "; " + f.audio.off + " heard at a different moment of the clip" : "")));
+    const issues = f.issues.map(x => '<div class="csmom"><button class="chip fclink" data-t="' + x.t.toFixed(2) + '" title="Play this moment in the golden edit">' + fcFmt(x.t) + '</button><span><span class="cstag bad">' + esc(x.label) + "</span>" + esc(x.text) + "</span></div>").join("");
+    return '<div class="cscard"><div class="cshead"><span class="csname">' + f.kind + '</span><span class="csbadge ' + cls + '">' + word + "</span></div>"
+      + '<ul class="fcfacts">' + facts.join("") + "</ul>" + (issues ? '<div class="csmoms">' + issues + "</div>" : "")
+      + (f.notes.length ? '<details class="csmeta"><summary>Notes (' + f.notes.length + ")</summary><ul>" + f.notes.map(n => "<li>" + esc(n) + "</li>").join("") + "</ul></details>" : "") + "</div>";
+  };
+  let h = R.files.map(card).join("");
+  if (R.cross) h += '<div class="cscard"><div class="cshead"><span class="csname">EDL vs XML</span><span class="csbadge ' + (R.cross.ok ? "raw" : "pre_edited") + '">' + (R.cross.ok ? "Agree" : "Disagree") + "</span></div>"
+    + (R.cross.ok ? '<p class="cssum">Both files list the same shots, timings, clips and speeds.</p>' : '<ul class="fcfacts">' + R.cross.diffs.map(d => li("bad", esc(d))).join("") + "</ul>") + "</div>";
+  if (R.warn.length || R.claude) h += '<p class="fcnote">' + [R.warn.length ? "Note: " + esc(R.warn.join("; ")) + "." : "", R.claude ? esc(R.claude.model + " looked at the doubtful shots · ≈ $" + (R.claude.cost_usd || 0).toFixed(3)) : "", "Checked " + new Date(R.at).toLocaleString() + "."].filter(Boolean).join(" ") + "</p>";
+  out.innerHTML = h;
+}
+$("fcRun").addEventListener("click", () => fcRun());
+$("fcStop").addEventListener("click", () => { if (fcCtl) fcCtl.abort(); });
+$("fcPw").addEventListener("submit", e => { e.preventDefault(); const v = $("fcPwIn").value; if (!v) return; tcPass = v; $("fcPwIn").value = ""; $("fcPw").hidden = true; fcPending = false; fcRun(); });
+$("fcOut").addEventListener("click", e => { const b = e.target.closest(".fclink"); if (!b) return; const g = V().gold; if (g) g.player.seekTo(+b.dataset.t, true); });
 
 /* ---------- Side by Side: two halves, each showing the rubric, a source clip, the golden edit or the generated video ---------- */
 const SBS_ITEMS = [["src", "Source Clips"], ["gold", "Golden Edit"], ["gen", "Generated Video"], ["rubric", "Rubric"], ["bad", "Went Wrong"], ["flags", "Flags"]];
@@ -4111,8 +4470,8 @@ function badHome(){ moveTo($("badStage"), $("badHome")); }
 function sendHome(v){
   badHome();
   v.clips.forEach(c => moveTo(c.host, curTab === "clips" ? $("csStage") : $("clipStage")));
-  ["gold", "gen"].forEach(k => { if (v[k]) moveTo(v[k].host, k === "gold" && curTab === "test" ? $("testGoldStage") : $(STAGE[k])); });   /* the Testing tab has its own spot for the golden edit */
-  $("testGoldEmpty").hidden = !!v.gold;
+  ["gold", "gen"].forEach(k => { if (v[k]) moveTo(v[k].host, k === "gold" && curTab === "test" ? $("testGoldStage") : k === "gold" && curTab === "files" ? $("fcGoldStage") : $(STAGE[k])); });   /* the Testing tab has its own spot for the golden edit */
+  $("testGoldEmpty").hidden = !!v.gold; $("fcGoldEmpty").hidden = !!v.gold;
 }
 function placeVids(){ if (isView(curTab)) sbsRender(); else sendHome(V()); }
 function sbsPlayers(){
