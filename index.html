@@ -4105,6 +4105,8 @@ $("csPw").addEventListener("submit", e => { e.preventDefault(); const v = $("csP
 let fcBusy = false, fcCtl = null, fcPending = false, fcCache = null;
 function fcStat(txt, err){ const e = $("fcStat"); e.textContent = txt; e.classList.toggle("err", !!err); }
 const FC_IDLE = "Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.";
+/* three frame times inside a shot (start, middle, end); very short shots get them spread across what there is */
+const fcTs = r => { const L = r.r1 - r.r0, m = Math.min(0.12, L * 0.2); return [r.r0 + m, r.r0 + L / 2, r.r1 - m]; };
 const fcFmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = t - m * 60; return String(m).padStart(2, "0") + ":" + s.toFixed(2).padStart(5, "0"); };
 const fcNorm = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 /* does the golden frame show the source frame, possibly zoomed in (up to about 3.4x)? Editors' zooms can be big, and a
@@ -4113,10 +4115,19 @@ function fcZoomMatch(src, gold){
   const W0 = src.width, H0 = src.height, k = Math.sqrt(3200 / (W0 * H0)), w1 = Math.max(24, Math.round(W0 * k)), h1 = Math.max(24, Math.round(H0 * k)), w2 = w1 * 2, h2 = h1 * 2;
   const g = (c, w, h) => tsGray(c, 0, W0, H0, w, h), A1 = g(src, w1, h1), B1 = g(gold, w1, h1), A2 = g(src, w2, h2), B2 = g(gold, w2, h2);
   const same = tsZErr(A2, B2, w2, h2, 1, w2 / 2, h2 / 2, 0.5);
-  if (same < 6) return { same, e: same, s: 1 };                                 /* already the same picture: no zoom search needed */
+  /* strict: the same comparison over 90% of the picture (the 0.5 version ignores the half that differs most, so it
+     forgives overlays but also a person who has moved); used to tell nearby moments apart */
+  const strict = (s, cx, cy) => tsZErr(A2, B2, w2, h2, s, cx, cy, 0.9);
+  if (same < 6) return { same, e: same, s: 1, cx: w2 / 2, cy: h2 / 2, strict: strict(1, w2 / 2, h2 / 2) };   /* already the same picture: no zoom search needed */
   const c = tsZoomSearch(A1, B1, w1, h1, 1.03, 3.4, 0.05, null, 0.5);
   const z = tsZoomSearch(A2, B2, w2, h2, Math.max(1.01, c.s - 0.05), c.s + 0.05, 0.01, { cx: c.cx * 2, cy: c.cy * 2 }, 0.5);
-  return { same, e: z.e, s: z.s };
+  const u = z.e < same ? z : { s: 1, cx: w2 / 2, cy: h2 / 2 };
+  return { same, e: z.e, s: z.s, cx: u.cx, cy: u.cy, us: u.s, strict: strict(u.s, u.cx, u.cy) };
+}
+/* the strict comparison of another source frame with the golden frame, using the zoom fcZoomMatch found */
+function fcStrictWith(src, gold, z){
+  const W0 = src.width, H0 = src.height, k = Math.sqrt(3200 / (W0 * H0)), w2 = Math.max(24, Math.round(W0 * k)) * 2, h2 = Math.max(24, Math.round(H0 * k)) * 2;
+  return tsZErr(tsGray(src, 0, W0, H0, w2, h2), tsGray(gold, 0, W0, H0, w2, h2), w2, h2, z.us || 1, z.cx, z.cy, 0.9);
 }
 /* frames at the given times, centre-cropped to W x H (the golden edit's shape), so golden and source frames line up */
 async function fcGrab(url, times, W, H, sig){
@@ -4213,13 +4224,37 @@ async function fcRun(){
           ? ", but the golden edit shows " + stem(clips[m.ci].name) + " at " + fcFmt(start) + " there, so the " + kind + " leaves that clip unnamed."
           : ": usually a title, graphic, colour matte or black filler the editor made, so it isn't checked against the source clips."));
       });
+      /* speed ramps: an editor speeds a piece of footage up and down by splitting it into short sections with different
+         speeds, so the file lists several very short entries of one clip whose footage carries straight on. They are
+         checked together: every golden frame across the ramp is compared with the source frame its own section points to. */
+      const ramps = [];
+      for (let i = 0; i < rows.length; ){
+        let j = i;
+        while (j + 1 < rows.length && rows[j].ci >= 0 && rows[j + 1].ci === rows[j].ci && Math.abs(rows[j + 1].r0 - rows[j].r1) < 1.5 / gfps
+               && Math.abs(rows[j + 1].s0 - rows[j].s1) <= 0.05 + 0.05 * Math.max(rows[j].speed || 1, rows[j + 1].speed || 1)) j++;
+        if (j > i && rows.slice(i, j + 1).some(r => r.status === "too short to check")) ramps.push(rows.slice(i, j + 1));
+        i = j + 1;
+      }
+      ramps.forEach(g => {
+        const S = srcs[g[0].ci]; if (!S) return;
+        const a = g[0].r0, b = g[g.length - 1].r1, ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= a + 0.05 && G.times[k] <= b - 0.05) ks.push(k);
+        if (ks.length < 3) return;
+        const pred = (gt, sh) => { const p = g.find(r => gt >= r.r0 && gt < r.r1) || g[g.length - 1]; return p.s0 + (gt - p.r0) * p.speed + sh; };
+        const shift = Math.min(40, Math.max(5, S.dur * 0.1));
+        const d = ks.reduce((x, k) => x + tsNearMin(G, k, S, pred(G.times[k], 0)), 0) / ks.length;
+        const base = ks.reduce((x, k) => x + Math.min(tsNearMin(G, k, S, pred(G.times[k], shift)), tsNearMin(G, k, S, pred(G.times[k], -shift))), 0) / ks.length;
+        const ok = d < 0.35 && d < 0.5 * base, still = !ok && d < 0.3 && base < 0.15;
+        const speeds = [...new Set(g.map(r => (r.speed || 1).toFixed(2).replace(/\.?0+$/, "") + "x"))].join(", ");
+        res.notes.push("Shots " + g[0].idx + "-" + g[g.length - 1].idx + " (" + fcFmt(a) + "-" + fcFmt(b) + ") are one speed-ramped piece of " + stem(clips[g[0].ci].name) + " (speeds " + speeds + "): checked together, " + (ok ? "and they match." : still ? "and they're consistent (the scene barely changes)." : "but they don't match frame for frame."));
+        if (ok || still) g.forEach(r => { if (r.status === "too short to check" || r.status === "contradicted"){ r.status = ok ? "confirmed" : "consistent"; r.ramp = true; } });
+      });
       /* each shot against its source */
       rows.forEach((r, i) => {
         if (r.ci < 0) return;
         const scaled = (r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT;
         if (r.status === "confirmed"){ res.shots.ok++; return; }
         if (r.status === "consistent"){ res.shots.still++; return; }
-        if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; r.unsureWhy = r.status === "too short to check" ? "only " + (r.r1 - r.r0).toFixed(2) + " s long, too short to compare" : /camera timecode/.test(r.why || "") ? "its source times are beyond the clip's length and couldn't be matched as camera timecode" : (r.why || "couldn't be read"); return; }
+        if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; if (r.status === "too short to check") r.short = true; r.unsureWhy = r.status === "too short to check" ? "only " + (r.r1 - r.r0).toFixed(2) + " s long, too short to compare" : /camera timecode/.test(r.why || "") ? "its source times are beyond the clip's length and couldn't be matched as camera timecode" : (r.why || "couldn't be read"); return; }
         if (scaled){ res.shots.scaled++; return; }                                 /* zoomed in the edit: frame-for-frame comparison doesn't apply; its cut points still do */
         /* contradicted: where does this part of the golden edit really come from? */
         const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.1 && G.times[k] <= r.r1 - 0.1) ks.push(k);
@@ -4237,7 +4272,7 @@ async function fcRun(){
       });
       Object.keys(tcFix).forEach(ci => { const o = tcFix[ci], hh = Math.floor(o / 3600), mm = Math.floor(o / 60) % 60, ss = Math.floor(o) % 60, ff = Math.round((o - Math.floor(o)) * gfps);
         res.notes.push("The " + kind + " gives " + stem(clips[ci].name) + "'s times in its camera timecode (the clip starts at " + [hh, mm, ss, ff].map(x => String(x).padStart(2, "0")).join(":") + "); converted automatically and checked."); });
-      { const u = rows.filter(r => r.unsureWhy); if (u.length) res.notes.push("Not compared frame for frame: " + u.map(r => "shot " + r.idx + " (" + fcFmt(r.r0) + ", " + r.unsureWhy + ")").join("; ") + ". Their cut points are still checked."); }
+      { const u = rows.filter(r => r.unsureWhy && !r.short); if (u.length) res.notes.push("Not compared frame for frame: " + u.map(r => "shot " + r.idx + " (" + fcFmt(r.r0) + ", " + r.unsureWhy + ")").join("; ") + ". Their cut points are still checked."); }
       /* sound: in a static shot the pictures a few seconds apart look alike, but what's said doesn't. The golden edit's
          loudness pattern over the shot is compared with the clip's at the moment the file names; when it doesn't match,
          the clip is searched for where that sound really is. Flagged only when it clearly matches somewhere else
@@ -4300,21 +4335,55 @@ async function fcRun(){
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
     files.forEach(f => { delete f.doubt; });
-    return { files, warn, gdur, aspect };
+    return { files, warn, gdur, aspect, srcDur: srcs.map(s => s ? s.dur : 0) };
     };
     let M;
     if (fcCache && fcCache.key === key) M = structuredClone(fcCache.M);
     else { M = await measureAll(); fcCache = { key, M: structuredClone(M) }; }
-    const { files, warn, gdur, aspect } = M;
+    const { files, warn, gdur, aspect, srcDur = [] } = M;
     const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
     /* Claude looks at the doubtful shots: golden-edit frames next to the file's source frames */
     const doubt = []; files.forEach(f => f.rows.filter(r => r.doubt).forEach(r => doubt.push({ f, r })));
     let claude = null;
+    /* short shots (outside speed ramps): one exact frame from the middle of the shot against the file's source frame */
+    /* The golden frame is compared with the source frame the file names AND with source frames half a second and a second
+       either side: the named frame has to be clearly the closest. (Footage often looks alike from one second to the
+       next, e.g. someone standing at the same door, so "looks similar" alone would pass a wrong moment.) */
+    /* how close a right frame looks for each clip (grade, compression and overlays all add a little): measured on two shots
+       of that clip the file has already confirmed */
+    const floor = {};
+    const clipFloor = async (f, ci) => {
+      const key = f.kind + ci; if (key in floor) return floor[key];
+      const ok = f.rows.filter(q => q.ci === ci && q.status === "confirmed" && !q.ramp && q.r1 - q.r0 > 0.8).sort((a, b) => (b.r1 - b.r0) - (a.r1 - a.r0)).slice(0, 2), es = [];
+      for (const q of ok){ const t = (q.r0 + q.r1) / 2;
+        try { const g = await fcGrab(v.gold.url, [t], FW, FH, sig), s = await fcGrab(clips[ci].url, [q.s0 + (t - q.r0) * q.speed], FW, FH, sig); if (g[0] && s[0]) es.push(fcZoomMatch(s[0], g[0]).strict); }
+        catch (e) { if (e.name === "AbortError") throw e; } }
+      const okE = es.filter(x => x < 20);                                          /* a shot that's very different here was zoomed or reframed: no guide */
+      return floor[key] = okE.length ? Math.min(...okE) : null;
+    };
+    for (const f of files) for (const r of f.rows.filter(q => q.short && q.ci >= 0)){
+      const t = (r.r0 + r.r1) / 2, st = r.s0 + (t - r.r0) * r.speed, dur = (srcDur[r.ci] || 1e9);
+      const near = [-1, -0.5, 0.5, 1].map(o => st + o).filter(x => x > 0.05 && x < dur - 0.05);
+      prog("Checking the short shots frame by frame");
+      let gf, sf; try { gf = await fcGrab(v.gold.url, [t], FW, FH, sig); sf = await fcGrab(clips[r.ci].url, [st, ...near], FW, FH, sig); } catch (e) { if (e.name === "AbortError") throw e; continue; }
+      if (!gf[0] || !sf[0]) continue;
+      const z = fcZoomMatch(sf[0], gf[0]), e0 = z.strict, others = sf.slice(1).filter(Boolean).map(c => fcStrictWith(c, gf[0], z)), eo = others.length ? Math.min(...others) : Infinity;
+      const fl = await clipFloor(f, r.ci), cap = fl == null ? Infinity : Math.max(3, 1.8 * fl + 1.5);
+      r.sc = [+e0.toFixed(1), +eo.toFixed(1), fl == null ? null : +fl.toFixed(1)];
+      delete r.short; f.shots.unsure--;
+      if (Math.min(z.e, z.same) < 8 && e0 < 0.7 * eo && e0 <= cap){ f.shots.ok++; f.shortOk = (f.shortOk || 0) + 1; }
+      else if (Math.min(z.e, z.same) < 8 && e0 <= cap && eo <= cap){ f.shots.still++; f.shortStill = (f.shortStill || 0) + 1; }
+      else { r.doubt = true; r.short2 = true; r.found = e0 >= 0.7 * eo && e0 <= cap && Math.min(z.e, z.same) < 8 ? "the golden edit's frame in the middle of this short shot is closer to a different moment of the clip than the one the file names" : "the golden edit's frame in the middle of this short shot doesn't match the file's source frame at that moment"; doubt.push({ f, r }); }
+    }
+    files.forEach(f => { const left = f.rows.filter(q => q.short); if (left.length) f.notes.push("Couldn't read the frames to check " + left.map(q => "shot " + q.idx + " (" + fcFmt(q.r0) + ", " + (q.r1 - q.r0).toFixed(2) + " s)").join(", ") + "; their cut points are still checked."); });
+    files.forEach(f => { if (f.shortOk) f.notes.push(f.shortOk + " very short shot" + (f.shortOk === 1 ? " was" : "s were") + " checked on an exact frame and match" + (f.shortOk === 1 ? "es" : "") + " the moment the file names.");
+      if (f.shortStill) f.notes.push(f.shortStill + " very short shot" + (f.shortStill === 1 ? " was" : "s were") + " checked on an exact frame: the footage matches, but it barely changes there, so the exact moment can't be pinned down."); });
     /* first, without Claude: grab the golden edit's frames and the file's source frames for each doubtful shot and
        compare them allowing a zoom; a match means the file is right and the shot was zoomed in the edit (EDLs never
        record zooms, and an XML may not when the zoom came from another effect) */
     for (const d of doubt.slice()){
-      const r = d.r, ts = [r.r0 + 0.12, (r.r0 + r.r1) / 2, r.r1 - 0.12], ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
+      if (d.r.short2) continue;                                                    /* short shots already had their exact-frame check */
+      const r = d.r, ts = fcTs(r), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
       prog("Comparing doubtful shots frame by frame");
       try { r.gf = await fcGrab(v.gold.url, ts, FW, FH, sig); r.sf = await fcGrab(clips[r.ci].url, ss, FW, FH, sig); } catch (e) { if (e.name === "AbortError") throw e; continue; }
       const z = [];                                                                /* stop as soon as two frames agree, or two disagree */
@@ -4334,7 +4403,7 @@ async function fcRun(){
       const items = doubt.slice(0, 12).map((d, q) => ({ ...d, id: q + 1 }));
       const rowsImg = [];
       for (const it of items){
-        const r = it.r, ts = [r.r0 + 0.12, (r.r0 + r.r1) / 2, r.r1 - 0.12], ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
+        const r = it.r, ts = fcTs(r), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
         const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf = r.sf || await fcGrab(clips[r.ci].url, ss, FW, FH, sig);
         rowsImg.push({ id: it.id, gf, sf });
       }
