@@ -2909,15 +2909,32 @@ function tsParseEDL(text, fps){
     if (/^TITLE:/i.test(l)){ title = l.slice(6).trim(); continue; }
     const m = EV.exec(l);
     if (m){ cur = { num: +m[1], reel: m[2], track: m[3].toUpperCase(), trans: m[4], transDur: m[5] ? +m[5] : 0,
-                    s0: tsTC(m[6], fps), s1: tsTC(m[7], fps), r0: tsTC(m[8], fps), r1: tsTC(m[9], fps), clip: "", levels: [], speedFps: null };
+                    s0: tsTC(m[6], fps), s1: tsTC(m[7], fps), r0: tsTC(m[8], fps), r1: tsTC(m[9], fps), clip: "", levels: [], speedFps: null, m2: [] };
             events.push(cur); continue; }
     if (!cur) continue;
     let c;
     if ((c = /^\*\s*FROM CLIP NAME:\s*(.+)$/i.exec(l))) cur.clip = c[1].trim();
     else if ((c = /^\*\s*TO CLIP NAME:\s*(.+)$/i.exec(l))) cur.toClip = c[1].trim();
     else if ((c = /AUDIO LEVEL AT .* IS (-?[\d.]+) DB/i.exec(l))) cur.levels.push(+c[1]);
-    else if ((c = /^M2\s+\S+\s+(-?[\d.]+)\s/i.exec(l + " "))) cur.speedFps = +c[1];
+    else if ((c = /^M2\s+\S+\s+(-?[\d.]+)\s+(\d+:\d+:\d+[:;.]\d+)?/i.exec(l + " "))){ cur.speedFps = +c[1]; cur.m2.push({ fps: +c[1], tc: c[2] ? tsTC(c[2], fps) : null }); }
     else if ((c = /^\*\s*EFFECT NAME:\s*(.+)$/i.exec(l))) cur.effect = c[1].trim();
+  }
+  /* a dissolve or wipe is written as two lines with the same number: a zero-length line for the outgoing shot, then the
+     transition line for the incoming shot (D = dissolve, W### = wipe, K = key) with its length in frames. The clip names
+     follow as "FROM CLIP NAME" (outgoing) and "TO CLIP NAME" (incoming), and each M2 speed line names the source time
+     of the shot it belongs to. */
+  const transitions = [];
+  for (let i = 1; i < events.length; i++){
+    const e = events[i], p = events[i - 1];
+    if (!/^(D|W|K)/i.test(e.trans) || p.num !== e.num || Math.abs(p.r1 - p.r0) > 1e-6) continue;
+    p.transOut = true;
+    if (e.toClip){ p.clip = e.clip; e.clip = e.toClip; }
+    if (e.m2.length){
+      const near = (m, x) => m.tc != null && Math.abs(m.tc - x.s0) < 1.5 / fps;
+      const mp = e.m2.find(m => near(m, p)), me = e.m2.find(m => near(m, e)) || (e.m2.length === 1 && !mp ? e.m2[0] : e.m2.length > 1 ? e.m2[e.m2.length - 1] : null);
+      p.speedFps = mp ? mp.fps : null; e.speedFps = me ? me.fps : null;
+    }
+    e.transIn = { kind: /^D/i.test(e.trans) ? "dissolve" : /^W/i.test(e.trans) ? "wipe" : "key", frames: e.transDur, fromClip: p.clip, fromReel: p.reel };
   }
   /* timelines often start at 1:00:00:00 (DaVinci Resolve, Premiere): record times are relative to the timeline's start */
   const rMin = events.length ? Math.min(...events.map(e => e.r0)) : 0, rOff = rMin >= 3599.5 ? Math.floor((rMin + 0.5) / 3600) * 3600 : 0;
@@ -2927,8 +2944,10 @@ function tsParseEDL(text, fps){
     const rd = e.r1 - e.r0, sd = e.s1 - e.s0;
     e.speed = e.speedFps != null ? e.speedFps / fps : (rd > 0 ? sd / rd : 1);       /* M2 gives the playback rate in frames per second */
     e.muted = e.levels.length ? e.levels.every(v => v <= -60) : false;
+    if (e.transIn && e.video){ const d = e.transIn.frames / fps;
+      transitions.push({ r0: e.r0, r1: e.r0 + d, name: e.transIn.kind === "dissolve" ? "cross dissolve" : e.transIn.kind, from: /^(BL|BLK|BLACK)$/i.test(e.transIn.fromReel || "") ? "black" : e.transIn.fromClip, to: e.clip }); }
   });
-  return { title, events, fps };
+  return { title, events: events.filter(e => !e.transOut), fps, transitions };
 }
 /* ---------- Retest: the editor's XML timeline (Premiere / Final Cut 7 "xmeml" export) ----------
    Like the EDL it lists every edit (source clip, source in/out, where it sits, speed), but it also holds the editor's
@@ -2969,10 +2988,11 @@ function tsParseFCPXML(doc){
     if (kfs.length >= 2) return { s0: kfs[0].v, s1: kfs[kfs.length - 1].v, kf: [kfs[0].t, kfs[kfs.length - 1].t] };
     const v = pv(at.getAttribute("scale")); return { s0: v, s1: v, kf: null };
   };
-  const items = [], titles = [], audio = [];
+  const items = [], titles = [], audio = [], transitions = [];
   /* one timeline element at record time r0 (its local start is S) */
   const visit = (el, r0, lane) => {
     const tag = el.tagName, dur = T(el.getAttribute("duration")) || 0, S = T(el.getAttribute("start")) || 0;
+    if (tag === "transition"){ if (!lane && dur > 0) transitions.push({ r0, r1: r0 + dur, name: (el.getAttribute("name") || "transition").toLowerCase() }); return; }
     if (tag === "title"){ const txt = [...el.querySelectorAll("text")].map(t => t.textContent.replace(/\s+/g, " ").trim()).filter(Boolean).join(" / ");
       if (txt) titles.push({ t0: +r0.toFixed(2), t1: +(r0 + dur).toFixed(2), text: txt.slice(0, 300) }); }
     let ref = el.getAttribute("ref"), vEl = null;
@@ -2992,7 +3012,7 @@ function tsParseFCPXML(doc){
       visit(c, r0 + (T(c.getAttribute("offset")) - S), lane + cl); });
   };
   kids(spine).forEach(el => { const off = T(el.getAttribute("offset")); if (off != null) visit(el, off - tc0, 0); });
-  return { items, titles, fps, audio };
+  return { items, titles, fps, audio, transitions };
 }
 function tsParseXML(text){
   const doc = new DOMParser().parseFromString(String(text || ""), "application/xml");
@@ -3016,9 +3036,11 @@ function tsParseXML(text){
     }
     return null;
   };
-  const items = [], tracks = [...seq.querySelectorAll("media > video > track")];
+  const items = [], tracks = [...seq.querySelectorAll("media > video > track")], transitions = [];
   tracks.forEach((tr, ti) => {
     if (/false/i.test(txt(tr, "enabled"))) return;
+    [...tr.children].filter(c => c.tagName === "transitionitem").forEach(c => { const st = +txt(c, "start"), en = +txt(c, "end"), ef = kid(c, "effect");
+      if (en > st) transitions.push({ r0: st / fps, r1: en / fps, name: ((ef && txt(ef, "name")) || "transition").toLowerCase() }); });
     [...tr.children].filter(c => c.tagName === "clipitem").forEach((c, ci, arr) => {
       if (/false/i.test(txt(c, "enabled"))) return;
       const f = kid(c, "file"), name = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
@@ -3041,7 +3063,7 @@ function tsParseXML(text){
   const audio = [];                                                          /* audio-only files (music, sound effects) on the audio tracks */
   seq.querySelectorAll("media > audio > track > clipitem").forEach(c => { const f = kid(c, "file"), n = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
     const st = +txt(c, "start"), en = +txt(c, "end"); if (/\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(n || "") && en > st) audio.push({ r0: st / fps, r1: en / fps, name: n }); });
-  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio }, "xmeml");
+  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions }, "xmeml");
 }
 /* both XML formats: at any moment the highest footage track is what's on screen; scale keyframes become slow zooms */
 function tsFlattenEdits(P, kind){
@@ -3065,7 +3087,10 @@ function tsFlattenEdits(P, kind){
     const t0 = Math.max(x.r0, x.r0 + x.kfT[0]), t1 = Math.min(x.r1, x.r0 + x.kfT[1]);
     if (t1 - t0 >= 0.3) zooms.push({ t0: +t0.toFixed(2), t1: +t1.toFixed(2), scale: +(x.sc1 / x.sc0).toFixed(2), kind: x.sc1 > x.sc0 ? "push_in" : "pull_out", vs: "xml" }); } });
   zooms.sort((a, b) => a.t0 - b.t0);
-  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind };
+  /* which shots each transition joins */
+  const trans = (P.transitions || []).map(t => { const mid = (t.r0 + t.r1) / 2, a = out.filter(e => e.r0 < mid - 1e-6).pop(), b = out.find(e => e.r0 >= mid - 1e-6 - (t.r1 - t.r0) / 2 && e.r0 > (a ? a.r0 : -1));
+    return { ...t, from: a ? a.clip : "black", to: b ? b.clip : "black" }; });
+  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans };
 }
 /* EDL / XML files often arrive zipped. A small zip reader using the browser's built-in deflate decoder (no library):
    returns the text files inside, skipping folders and macOS "__MACOSX" extras. */
@@ -3221,7 +3246,8 @@ function tsEdlCheck(edl, G, srcs, clips){
     if (!S){ row.why = stem(clips[ci].name) + " couldn't be read"; out.push(row); continue; }
     let off = 0;                                                               /* camera timecode: find where the clip's timecode starts */
     if (e.s1 > S.dur + 1){ row.why = "the EDL's source times are camera timecode beyond the file's length"; out.push(row); continue; }
-    const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= e.r0 + 0.08 && G.times[k] <= e.r1 - 0.08) ks.push(k);
+    const inBlend = t => (edl.blend || []).some(w => t > w[0] - 0.02 && t < w[1] + 0.02);   /* frames mid-transition show two shots at once */
+    const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= e.r0 + 0.08 && G.times[k] <= e.r1 - 0.08 && !inBlend(G.times[k])) ks.push(k);
     if (ks.length < 2){ row.status = "too short to check"; out.push(row); continue; }
     const pick = ks.length > 15 ? Array.from({ length: 15 }, (_, i) => ks[Math.floor((i + 0.5) * ks.length / 15)]) : ks;
     const at = (k, shift) => tsNearMin(G, k, S, e.s0 + off + (G.times[k] - e.r0) * e.speed + shift);
@@ -4107,6 +4133,7 @@ function fcStat(txt, err){ const e = $("fcStat"); e.textContent = txt; e.classLi
 const FC_IDLE = "Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.";
 /* three frame times inside a shot (start, middle, end); very short shots get them spread across what there is */
 const fcTs = r => { const L = r.r1 - r.r0, m = Math.min(0.12, L * 0.2); return [r.r0 + m, r.r0 + L / 2, r.r1 - m]; };
+const fcTrName = t => (t.r1 - t.r0).toFixed(t.r1 - t.r0 >= 0.95 && Math.abs((t.r1 - t.r0) - Math.round(t.r1 - t.r0)) < 0.05 ? 0 : 2) + " s " + (t.name || "transition") + " (" + (t.from === "black" ? "black" : stem(t.from || "?")) + " into " + (t.to === "black" ? "black" : stem(t.to || "?")) + ")";
 const fcFmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = t - m * 60; return String(m).padStart(2, "0") + ":" + s.toFixed(2).padStart(5, "0"); };
 const fcNorm = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 /* does the golden frame show the source frame, possibly zoomed in (up to about 3.4x)? Editors' zooms can be big, and a
@@ -4124,6 +4151,27 @@ function fcZoomMatch(src, gold){
   const u = z.e < same ? z : { s: 1, cx: w2 / 2, cy: h2 / 2 };
   return { same, e: z.e, s: z.s, cx: u.cx, cy: u.cy, us: u.s, strict: strict(u.s, u.cx, u.cy) };
 }
+/* is the golden frame in the middle of a transition a mix of the frames just before and just after it? A dissolve
+   blends the two pictures; a wipe, slide or push shows part of each; a dip to black darkens. Uses only golden frames. */
+function fcBlend(a, m, b, name){
+  const W0 = m.width, H0 = m.height, k = Math.sqrt(6400 / (W0 * H0)), w = Math.max(24, Math.round(W0 * k)), hh = Math.max(24, Math.round(H0 * k));
+  const A = tsGray(a, 0, W0, H0, w, hh), M = tsGray(m, 0, W0, H0, w, hh), B = tsGray(b, 0, W0, H0, w, hh), n = w * hh;
+  let ea = 0, eb = 0, eab = 0, emix = 0, epart = 0, la = 0, lb = 0, lm = 0;
+  for (let i = 0; i < n; i++){ const x = A[i], y = M[i], z = B[i];
+    ea += Math.abs(y - x); eb += Math.abs(y - z); eab += Math.abs(x - z); epart += Math.min(Math.abs(y - x), Math.abs(y - z)); la += x; lb += z; lm += y;
+    let best = Infinity; for (let q = 1; q <= 9; q++){ const f = q / 10; best = Math.min(best, Math.abs(y - (x * (1 - f) + z * f))); } emix += best; }
+  [ea, eb, eab, emix, epart, la, lb, lm] = [ea, eb, eab, emix, epart, la, lb, lm].map(v => v / n);
+  /* a dissolve's mix can be anywhere from 10% to 90%: the best of those per pixel is a little forgiving, so the whole
+     frame is also checked at the single best overall mix */
+  let whole = Infinity; for (let q = 1; q <= 9; q++){ const f = q / 10; let s = 0; for (let i = 0; i < n; i++) s += Math.abs(M[i] - (A[i] * (1 - f) + B[i] * f)); whole = Math.min(whole, s / n); }
+  const r = { ea: +ea.toFixed(1), eb: +eb.toFixed(1), eab: +eab.toFixed(1), mix: +whole.toFixed(1), part: +epart.toFixed(1) };
+  if (/black|dip|fade/i.test(name) && lm < 0.75 * Math.min(la, lb) && lm < 90) return { ...r, seen: true, how: "darkens as it should" };
+  if (eab < 6) return { ...r, seen: null, how: "the pictures either side look almost the same, so it can't be seen" };
+  if (whole < 0.6 * Math.min(ea, eb)) return { ...r, seen: true, how: "the two shots blend there" };
+  if (epart < 0.45 * Math.min(ea, eb) && Math.min(ea, eb) > 6) return { ...r, seen: true, how: "part of each shot shows there" };
+  if (Math.min(ea, eb) < 0.35 * eab) return { ...r, seen: false, how: "the golden edit shows just one of the shots there" };
+  return { ...r, seen: null, how: "it couldn't be told apart from motion in the shot" };
+}
 /* the strict comparison of another source frame with the golden frame, using the zoom fcZoomMatch found */
 function fcStrictWith(src, gold, z){
   const W0 = src.width, H0 = src.height, k = Math.sqrt(3200 / (W0 * H0)), w2 = Math.max(24, Math.round(W0 * k)) * 2, h2 = Math.max(24, Math.round(H0 * k)) * 2;
@@ -4135,8 +4183,19 @@ async function fcGrab(url, times, W, H, sig){
   try {
     await tsWait(v, "loadedmetadata", 60000, sig);
     const ar = W / H, vw = v.videoWidth, vh = v.videoHeight; let sw = vw, sh = vw / ar; if (sh > vh){ sh = vh; sw = vh * ar; }
-    for (const t of times){ v.currentTime = Math.min(v.duration - 0.05, Math.max(0, t)); await tsWait(v, "seeked", 30000, sig);
-      const c = document.createElement("canvas"); c.width = W; c.height = H; c.getContext("2d").drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H); out.push(c); }
+    /* Chrome sometimes hands over an empty (black) picture straight after a seek: wait for the frame to be painted, and
+       if it still comes out blank, seek again. A frame that's really black just costs a moment more. */
+    const painted = () => new Promise(res => { const to = setTimeout(res, 250); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => { clearTimeout(to); res(); }); });
+    const blank = g => { const d = g.getImageData(0, 0, W, H).data; let mx = 0; for (let i = 0; i < d.length; i += 16) mx = Math.max(mx, d[i], d[i + 1], d[i + 2]); return mx < 12; };
+    for (const t of times){
+      const c = document.createElement("canvas"); c.width = W; c.height = H; const g = c.getContext("2d", { willReadFrequently: true });
+      for (let tries = 0; tries < 3; tries++){
+        const want = Math.min(v.duration - 0.05, Math.max(0, t)) + (tries ? 0.001 * tries : 0);
+        v.currentTime = want; await tsWait(v, "seeked", 30000, sig); if (tries) await painted(); else await Promise.race([painted(), new Promise(r => setTimeout(r, 60))]);
+        g.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
+        if (!blank(g)) break;
+      }
+      out.push(c); }
   } finally { v.removeAttribute("src"); v.load(); }
   return out;
 }
@@ -4197,11 +4256,17 @@ async function fcRun(){
     const vis = j => { const x = peak(j); return x.d > 3 && x.d > 2.5 * x.lo; };                /* a cut at this frame */
     const clean = j => { const x = peak(j); return x.d > 4 && x.d > 3 * x.hi; };                 /* a cut that motion can't explain */
     const files = [];
-    const checkFile = (kind, events, fileFps) => {
+    const checkFile = (kind, events, fileFps, transitions = []) => {
       const ev = fcNtsc(events.filter(e => e.video !== false), gfps).sort((a, b) => a.r0 - b.r0);
-      const rows = tsEdlCheck({ events: ev, fps: fileFps }, G, srcs, clips);
+      const trs = fcNtsc(transitions.map(t => ({ ...t, s0: 0, s1: 0 })), gfps), blend = trs.map(t => [t.r0, t.r1]);
+      const inTr = t => trs.find(w => t >= w.r0 - 1.5 / gfps && t <= w.r1 + 1.5 / gfps);
+      const rows = tsEdlCheck({ events: ev, fps: fileFps, blend }, G, srcs, clips);
       const tcFix = tsFixCameraTC(rows, G, srcs, clips, gfps);
-      const res = { kind, n: rows.length, issues: [], notes: [], shots: { ok: 0, still: 0, scaled: 0, bad: 0, unsure: 0 }, cuts: { expected: 0, exact: 0, hidden: 0, off: 0 } };
+      const res = { kind, n: rows.length, trans: trs.map(t => { const j = fIdx(t.r0), b = fIdx(t.r1); let hard = false;
+          /* a hard cut anywhere in it (a real dissolve starts and ends gently); the file's other cuts just outside don't count */
+          const own = rows.map(r => fIdx(r.r0)).filter(q => q < j - 1 || q > j + 1);
+          for (let q = j - 1; q <= b + 1; q++){ if (own.some(o => Math.abs(o - q) <= 1)) continue; const x = peak(q); if (x.d > 8 && x.d > 5 * x.hi) hard = true; }
+          return { ...t, hard }; }), issues: [], notes: [], shots: { ok: 0, still: 0, scaled: 0, bad: 0, unsure: 0 }, cuts: { expected: 0, exact: 0, hidden: 0, off: 0 } };
       const issue = (o) => res.issues.push(o);
       /* length */
       const end = Math.max(...ev.map(e => e.r1)), dl = end - gdur;
@@ -4210,6 +4275,11 @@ async function fcRun(){
       /* clips named in the file: a named clip that isn't one of the task's clips is a real problem. An entry with no clip
          name is something the editor generated (black filler, a title, a colour matte, a graphic): listed, not counted */
       rows.forEach((r, i) => { r.idx = i + 1; });
+      /* the two shots each transition joins: the outgoing shot carries on under the transition, the incoming one starts in it */
+      res.trans.forEach(t => { const bi = rows.findIndex(r => r.r0 >= t.r0 - 1.5 / gfps && r.r0 <= t.r1 + 1.5 / gfps), A = bi > 0 ? rows[bi - 1] : null, B = bi >= 0 ? rows[bi] : null;
+        if (!t.from && A) t.from = A.clip; if (!t.to && B) t.to = B.clip;
+        const at = (r, x) => r && r.ci >= 0 ? { ci: r.ci, s: r.s0 + (x - r.r0) * (r.speed || 0) } : null;
+        t.src = [1 / 3, 2 / 3].map(f => { const x = t.r0 + f * (t.r1 - t.r0); return { t: x, a: at(A, x), b: at(B, x) }; }); });
       const named = rows.filter(r => r.ci < 0 && (r.clip || "").trim()), unnamed = rows.filter(r => r.ci < 0 && !(r.clip || "").trim());
       const missing = [...new Set(named.map(r => r.clip.trim()))];
       res.missing = missing; res.unnamed = unnamed.length;
@@ -4254,6 +4324,7 @@ async function fcRun(){
         const scaled = (r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT;
         if (r.status === "confirmed"){ res.shots.ok++; return; }
         if (r.status === "consistent"){ res.shots.still++; return; }
+        if (r.status === "too short to check" && trs.some(w => Math.min(r.r1, w.r1) - Math.max(r.r0, w.r0) > 0.5 * (r.r1 - r.r0))){ res.shots.still++; r.inTrans = true; return; }   /* almost all of it is inside a transition: checked with the transition */
         if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; if (r.status === "too short to check") r.short = true; r.unsureWhy = r.status === "too short to check" ? "only " + (r.r1 - r.r0).toFixed(2) + " s long, too short to compare" : /camera timecode/.test(r.why || "") ? "its source times are beyond the clip's length and couldn't be matched as camera timecode" : (r.why || "couldn't be read"); return; }
         if (scaled){ res.shots.scaled++; return; }                                 /* zoomed in the edit: frame-for-frame comparison doesn't apply; its cut points still do */
         /* contradicted: where does this part of the golden edit really come from? */
@@ -4298,6 +4369,7 @@ async function fcRun(){
       for (let i = 1; i < rows.length; i++){
         const A = rows[i - 1], B = rows[i];
         if (Math.abs(A.r1 - B.r0) > 1.5 / gfps){ res.notes.push("There is a " + (B.r0 - A.r1).toFixed(2) + " s gap in the file's timeline at " + fcFmt(A.r1) + "."); continue; }
+        if (inTr(B.r0)) continue;                                                  /* a dissolve or wipe, not a cut: checked as a transition */
         const same = A.ci === B.ci && A.ci >= 0, cont = same && Math.abs(B.s0 - A.s1) <= 0.08 * Math.max(1, A.speed || 1);
         const scaleJump = Math.abs(Math.log((B.sc0 || 100) / (A.sc1 || A.sc0 || 100))) >= Math.log(1.02);
         if (cont && !scaleJump) continue;                                      /* same footage carrying on (e.g. only the speed changes): no visible cut expected */
@@ -4315,7 +4387,7 @@ async function fcRun(){
       const bounds = rows.slice(1).map(r => fIdx(r.r0));
       for (let j = 3; j < D.length - 3; j++){
         const x = peak(j); if (!(x.d > 8 && x.d > 5 * x.hi)) continue;
-        if (bounds.some(b => Math.abs(b - j) <= 2)) continue;
+        if (bounds.some(b => Math.abs(b - j) <= 2) || inTr(DT[j])) continue;
         const t = DT[j], r = rows.find(q => t > q.r0 + 0.1 && t < q.r1 - 0.1); if (!r || r.ci < 0 || !srcs[r.ci]) continue;
         if ((r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT || r.speed < 0.02 || r.status === "contradicted") continue;
         const S = srcs[r.ci], kb = tsNear(G.times, t - 0.15), ka = tsNear(G.times, t + 0.15);
@@ -4330,8 +4402,8 @@ async function fcRun(){
       res.rows = rows;
       return res;
     };
-    if (xmlText){ const x = tsParseXML(xmlText); if (x.events.length) files.push(checkFile("XML", x.events, x.fps)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
-    if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps))); else warn.push("the EDL had no edits the app could read"); }
+    if (xmlText){ const x = tsParseXML(xmlText); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
+    if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps), e.transitions)); else warn.push("the EDL had no edits the app could read"); }
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
     files.forEach(f => { delete f.doubt; });
@@ -4378,6 +4450,28 @@ async function fcRun(){
     files.forEach(f => { const left = f.rows.filter(q => q.short); if (left.length) f.notes.push("Couldn't read the frames to check " + left.map(q => "shot " + q.idx + " (" + fcFmt(q.r0) + ", " + (q.r1 - q.r0).toFixed(2) + " s)").join(", ") + "; their cut points are still checked."); });
     files.forEach(f => { if (f.shortOk) f.notes.push(f.shortOk + " very short shot" + (f.shortOk === 1 ? " was" : "s were") + " checked on an exact frame and match" + (f.shortOk === 1 ? "es" : "") + " the moment the file names.");
       if (f.shortStill) f.notes.push(f.shortStill + " very short shot" + (f.shortStill === 1 ? " was" : "s were") + " checked on an exact frame: the footage matches, but it barely changes there, so the exact moment can't be pinned down."); });
+    /* transitions (dissolves, wipes, fades): the golden edit's frames just before, in the middle of and just after each one */
+    for (const f of files) for (const t of (f.trans || [])){
+      if (t.seen !== undefined) continue;
+      prog("Checking the transitions");
+      const nm = t.name + " " + (t.from === "black" || t.to === "black" ? "black" : "");
+      try {
+        /* best: the golden frame against the two source frames the file says are being mixed at that moment */
+        const ms = [];
+        for (const q of (t.src || [])){ if (!q.a || !q.b) continue; const s = srcDur, ok = x => x.s > 0.02 && x.s < (s[x.ci] || 1e9) - 0.02; if (!ok(q.a) || !ok(q.b)) continue;
+          const g = await fcGrab(v.gold.url, [q.t], FW, FH, sig), A = await fcGrab(clips[q.a.ci].url, [q.a.s], FW, FH, sig), B = await fcGrab(clips[q.b.ci].url, [q.b.s], FW, FH, sig);
+          if (g[0] && A[0] && B[0]){ const b = fcBlend(A[0], g[0], B[0], nm); ms.push(b); if (b.seen) break; } }
+        let b = ms.find(x => x.seen) || null;
+        if (!b){ /* otherwise: the golden frames just before and after it */
+          const m = (t.r0 + t.r1) / 2, g = await fcGrab(v.gold.url, [Math.max(0.02, t.r0 - 0.05), m, Math.min(gdur - 0.03, t.r1 + 0.05)], FW, FH, sig);
+          if (g.every(Boolean)) b = fcBlend(g[0], g[1], g[2], nm); if (b && !b.seen && ms.length) b = ms[0]; }
+        if (b){ t.seen = t.hard ? false : b.seen; t.how = t.hard ? "the golden edit has a hard cut there instead" : b.how; t.m = b; }
+      } catch (e) { if (e.name === "AbortError") throw e; }
+      if (t.seen === undefined){ t.seen = null; t.how = "its frames couldn't be read"; }
+      const what = fcTrName(t);
+      if (t.seen === false) f.issues.push({ t: t.r0, type: "trans", sev: "high", label: "Transition not in the edit", text: "The " + f.kind + " has a " + what + " at " + fcFmt(t.r0) + "-" + fcFmt(t.r1) + ", but " + t.how + "." });
+      else if (t.seen === null) f.notes.push("The " + what + " at " + fcFmt(t.r0) + " couldn't be confirmed in the golden edit: " + t.how + ".");
+    }
     /* first, without Claude: grab the golden edit's frames and the file's source frames for each doubtful shot and
        compare them allowing a zoom; a match means the file is right and the shot was zoomed in the edit (EDLs never
        record zooms, and an XML may not when the zoom came from another effect) */
@@ -4471,6 +4565,8 @@ function fcRender(){
       li(s.bad ? "bad" : (s.unsure ? "warn" : "ok"), "Shots: " + (s.ok + s.still + s.scaled) + " of " + f.n + " match their source" + (s.still || s.scaled ? " (" + [s.ok ? s.ok + " frame for frame" : "", s.still ? s.still + " static, matched by length" : "", s.scaled ? s.scaled + " zoomed in the edit, matched by cut points" : ""].filter(Boolean).join(", ") + ")" : "") + (s.bad ? "; " + s.bad + " don't" : "") + (s.unsure ? "; " + s.unsure + " too short or unreadable to compare (see Notes)" : "") + (f.unnamed ? "; " + f.unnamed + " with no clip name" : "") + (f.missing.length ? "; " + (f.n - s.ok - s.still - s.scaled - s.bad - s.unsure - f.unnamed) + " using a clip not in the task" : "")),
       li(c.off ? "bad" : "ok", "Cut points: " + (c.exact + c.hidden) + " of " + c.expected + " line up exactly" + (c.hidden ? " (" + c.hidden + " between near-identical frames)" : "") + (c.off ? "; " + c.off + " off by a few frames" : ""))
     ];
+    if ((f.trans || []).length){ const tr = f.trans, seen = tr.filter(t => t.seen).length, no = tr.filter(t => t.seen === false).length;
+      facts.push(li(no ? "bad" : seen === tr.length ? "ok" : "warn", "Transitions: " + tr.length + " (" + tr.map(t => fcFmt(t.r0) + " " + esc(fcTrName(t))).join("; ") + ")" + (seen === tr.length ? (tr.length === 1 ? ", seen" : ", all seen") + " in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (tr.length - seen - no ? "; " + (tr.length - seen - no) + " can't be told (see Notes)" : "")))); }
     if (f.audio && f.audio.ok + f.audio.off) facts.push(li(f.audio.off ? "bad" : "ok", "Sound: " + f.audio.ok + " shot" + (f.audio.ok === 1 ? "" : "s") + " confirmed by what's heard" + (f.audio.off ? "; " + f.audio.off + " heard at a different moment of the clip" : "")));
     const issues = f.issues.map(x => '<div class="csmom"><button class="chip fclink" data-t="' + x.t.toFixed(2) + '" title="Play this moment in the golden edit">' + fcFmt(x.t) + '</button><span><span class="cstag bad">' + esc(x.label) + "</span>" + esc(x.text) + "</span></div>").join("");
     return '<div class="cscard"><div class="cshead"><span class="csname">' + f.kind + '</span><span class="csbadge ' + cls + '">' + word + "</span></div>"
