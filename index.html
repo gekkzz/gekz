@@ -263,6 +263,7 @@ td.c-view{display:none}
 .tsedl{font-size:13px;padding:5px 12px}
 .tsedl.has{background:var(--pass);border-color:#4f9a3c;color:#fff}
 .tsedl.none{background:var(--fail);border-color:#b23a3b;color:#fff}
+.tsedl.drop{outline:2px dashed var(--liveblue);outline-offset:2px}
 .tsfb{flex:1 1 260px;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg);font:inherit;font-size:14px}
 .tsfb:focus{outline:none;border-color:var(--liveblue)}
 .tsinfo .fbclear{all:unset;cursor:pointer;color:var(--mut);text-decoration:underline;margin-left:6px}
@@ -664,6 +665,7 @@ td.id{width:64px}
         <button class="btn" id="fcStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0"><span class="lbl">Upload EDL</span><input id="fcEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
         <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
+        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project</span><input id="fcProjIn" type="file" accept=".zip,.srt,.edl,.xml,.fcpxml,.wav,.mp3,.m4a,.aif,.aiff,.txt,.drp,.prproj" multiple hidden></label>
       </div>
       <span class="tsstat fcstat" id="fcStat" aria-live="polite">Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.</span>
       <form id="fcPw" class="tcpw tspw" hidden><label for="fcPwIn">Check password</label><input id="fcPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Check Files</button></form>
@@ -802,7 +804,7 @@ function toCSV(rows){
 
 /* ---------- sheet columns (matched by header name) ---------- */
 const COL = { id: "task_id", prompt: "prompt", cat: "category", src: "input_files", multi: "multi_take_moments",
-  gold: "golden_edit_video", edl: "golden_edit_edl", xml: "golden_edit_xml", gen: "generated_video", model: "model", dur: "generated_duration_sec",
+  gold: "golden_edit_video", edl: "golden_edit_edl", xml: "golden_edit_xml", proj: "golden_edit_project", gen: "generated_video", model: "model", dur: "generated_duration_sec",
   pos: "rubric_positive", pfp: "rubric_pass_fail_positive", neg: "rubric_negative", pfn: "rubric_pass_fail_negative",
   score: "rubric_score", good: "what_did_well", bad: "what_was_wrong" };
 const NEEDED = ["id", "pos", "pfp", "neg", "pfn"];
@@ -883,6 +885,7 @@ function load(text, name){
   if (!rows.length) return note("That file is empty.");
   const head = rows[0], low = head.map(h => h.trim().toLowerCase());
   const ix = {}; Object.keys(COL).forEach(k => { ix[k] = low.indexOf(COL[k]); });
+  if (ix.proj < 0) ix.proj = low.findIndex(x => /project/.test(x));            /* the project folder's column, whatever its exact name */
   const missing = NEEDED.filter(k => ix[k] < 0).map(k => COL[k]);
   if (missing.length) return note("This doesn't look like a task sheet: missing column(s) " + missing.join(", ") + ".");
   saveTexts(); textOwner = null;                                                /* the old sheet's boxes belong to nothing from here on */
@@ -1016,7 +1019,7 @@ $("manReset").addEventListener("click", () => {
   if (tsBusy && tsTask === MANUAL && tsCtl) tsCtl.abort();
   stopHold(); clearVids(MANUAL);
   MANUAL.text = {}; MANUAL.rows = []; MANUAL.undo = []; MANUAL.extra = { I: [], E: [] };
-  delete MANUAL.edlUpload; delete MANUAL.xmlUpload; delete MANUAL.tsRec; delete MANUAL.fcRes; fcRender();
+  delete MANUAL.edlUpload; delete MANUAL.xmlUpload; delete MANUAL.projUpload; delete MANUAL.proj; delete MANUAL.tsRec; delete MANUAL.fcRes; fcRender();
   Object.keys(csRes).forEach(k => delete csRes[k]);
   for (const k of [...tsMeasured.keys()]) if (k.startsWith(MANUAL.key + "|")) tsMeasured.delete(k);
   loadTexts(); showVids(MANUAL); placeVids(); draw(); updUndo(); tsLoad(); setMegaBtn(); csRenderClips();
@@ -3018,7 +3021,7 @@ function tsParseFCPXML(doc){
       if (txt) titles.push({ t0: +r0.toFixed(2), t1: +(r0 + dur).toFixed(2), text: txt.slice(0, 300) }); }
     let ref = el.getAttribute("ref"), vEl = null;
     if ((tag === "asset-clip" || tag === "clip") && dur > 0){ const a0 = assets[ref || (kids(el).find(c => c.tagName === "audio") || { getAttribute: () => null }).getAttribute("ref")];
-      if (a0 && !a0.video) audio.push({ r0, r1: r0 + dur, name: a0.name }); }
+      if (a0 && !a0.video) audio.push({ r0, r1: r0 + dur, name: a0.name, s: S - (a0.start || 0) }); }
     if (tag === "clip"){ vEl = kids(el).find(c => c.tagName === "video" || c.tagName === "asset-clip"); ref = vEl && vEl.getAttribute("ref"); }
     const A = ref && assets[ref];
     if (A && A.still && (tag === "asset-clip" || tag === "video" || tag === "clip") && dur > 0 && el.getAttribute("enabled") !== "0"){
@@ -3140,7 +3143,7 @@ function tsParseXML(text){
   readTracks(seq, top, 0);
   const audio = [];                                                          /* audio-only files (music, sound effects) on the audio tracks */
   seq.querySelectorAll("media > audio > track > clipitem").forEach(c => { const f = kid(c, "file"), n = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
-    const st = +txt(c, "start"), en = +txt(c, "end"); if (/\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(n || "") && en > st) audio.push({ r0: st / fps, r1: en / fps, name: n }); });
+    const st = +txt(c, "start"), en = +txt(c, "end"); if (/\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(n || "") && en > st) audio.push({ r0: st / fps, r1: en / fps, name: n, s: (+txt(c, "in") || 0) / fps }); });
   const scx = seq.querySelector(":scope > media > video > format > samplecharacteristics"), size = scx && +txt(scx, "width") > 0 ? [+txt(scx, "width"), +txt(scx, "height")] : null;
   return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size }, "xmeml");
 }
@@ -3224,10 +3227,126 @@ async function tsEditFiles(buf, name){
   }
   return { edl, xml, zipped: tsIsZip(u8), count: list.length };
 }
+/* ---------- The editor's project folder ----------
+   Uploaded as a zip, as loose files or a dropped folder, or linked from the sheet (a MEGA folder or zip). Only the small
+   files are read: the EDL / XML (used when the task has none of its own), captions (.srt), music and sound files, the
+   editing app's project file (noted) and text notes. Videos (source clips, golden edit) are skipped without downloading:
+   a zip is read through its index, so only the wanted files' bytes are fetched. */
+const PJ_VIDEO = /\.(mov|mp4|m4v|mxf|avi|mkv|mts|m2ts|webm|3gp|hevc|r3d|braw|mpg|mpeg)$/i, PJ_AUDIO = /\.(wav|mp3|m4a|aac|aif|aiff|flac|ogg|caf)$/i;
+const pjBlobReader = b => ({ size: b.size, read: async (o, n) => new Uint8Array(await b.slice(o, o + n).arrayBuffer()) });
+const pjUrlReader = (url, size, sig) => ({ size, read: async (o, n) => {
+  const r = await fetch(url, { headers: { Range: "bytes=" + o + "-" + (o + n - 1) }, signal: sig }); if (r.status !== 206 && r.status !== 200) throw new Error("HTTP " + r.status);
+  const b = new Uint8Array(await r.arrayBuffer()); return r.status === 200 ? b.subarray(o, o + n) : b; } });
+/* a zip's file list from its central directory (ZIP64 too, for zips over 4 GB) */
+async function pjZipList(R){
+  const tl = Math.min(R.size, 65557 + 20), t = await R.read(R.size - tl, tl), dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
+  let e = -1; for (let i = t.length - 22; i >= 0; i--) if (dv.getUint32(i, true) === 0x06054b50){ e = i; break; }
+  if (e < 0) throw new Error("not a readable zip");
+  let n = dv.getUint16(e + 10, true), cdSize = dv.getUint32(e + 12, true), cdOff = dv.getUint32(e + 16, true);
+  if ((cdOff === 0xffffffff || n === 0xffff || cdSize === 0xffffffff) && e >= 20 && dv.getUint32(e - 20, true) === 0x07064b50){
+    const z = Number(dv.getBigUint64(e - 20 + 8, true)), b = await R.read(z, 56), d2 = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    n = Number(d2.getBigUint64(32, true)); cdSize = Number(d2.getBigUint64(40, true)); cdOff = Number(d2.getBigUint64(48, true));
+  }
+  const cd = await R.read(cdOff, cdSize), cv = new DataView(cd.buffer, cd.byteOffset, cd.byteLength), out = []; let p = 0;
+  for (let k = 0; k < n && p + 46 <= cd.length && cv.getUint32(p, true) === 0x02014b50; k++){
+    const method = cv.getUint16(p + 10, true), nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true);
+    let csize = cv.getUint32(p + 20, true), size = cv.getUint32(p + 24, true), lho = cv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(cd.subarray(p + 46, p + 46 + nl));
+    let x = p + 46 + nl; const xe = x + xl;                                       /* ZIP64 sizes / offset live in an extra field */
+    while (x + 4 <= xe){ const id = cv.getUint16(x, true), len = cv.getUint16(x + 2, true);
+      if (id === 1){ let q = x + 4; if (size === 0xffffffff){ size = Number(cv.getBigUint64(q, true)); q += 8; } if (csize === 0xffffffff){ csize = Number(cv.getBigUint64(q, true)); q += 8; } if (lho === 0xffffffff) lho = Number(cv.getBigUint64(q, true)); }
+      x += 4 + len; }
+    p = xe + cl;
+    if (/\/$/.test(name) || /(^|\/)__MACOSX\//.test(name) || /(^|\/)\._/.test(name) || /(^|\/)\.DS_Store$/.test(name)) continue;
+    out.push({ path: name, name: name.split("/").pop(), size, csize, method, lho });
+  }
+  return out;
+}
+async function pjZipRead(R, en){
+  const hd = await R.read(en.lho, 30), hv = new DataView(hd.buffer, hd.byteOffset, hd.byteLength);
+  const data = await R.read(en.lho + 30 + hv.getUint16(26, true) + hv.getUint16(28, true), en.csize);
+  if (en.method === 0) return data.slice().buffer;
+  if (en.method === 8) return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+  throw new Error("unsupported zip compression");
+}
+/* every file in the project, as { path, name, size, get() } */
+async function pjEntries(src, sig){
+  const out = [];
+  const addZip = async (R, base) => { for (const en of await pjZipList(R)) out.push({ path: base + en.path, name: en.name, size: en.size, get: () => pjZipRead(R, en) }); };
+  if (src.files){
+    for (const f of src.files){ const path = f.path || f.file.webkitRelativePath || f.file.name;
+      if (/\.zip$/i.test(f.file.name)) await addZip(pjBlobReader(f.file), path.replace(/\.zip$/i, "") + "/");
+      else out.push({ path, name: f.file.name, size: f.file.size, get: () => f.file.arrayBuffer() }); }
+  } else if (src.mega){
+    if (!(await canStream())) throw new Error("this browser can't read MEGA files directly");
+    const node = await megaNode(src.mega), link = parseMegaLink(src.mega);
+    const url = n => "/mega-stream/" + [link.root, link.key, megaHandle(n), n.name].map(encodeURIComponent).join("/");
+    const walk = (n, base, depth) => { if (n.directory){ if (depth < 6) (n.children || []).forEach(c => walk(c, base + (depth ? n.name + "/" : ""), depth + 1)); return; }
+      out.push({ path: base + n.name, name: n.name, size: n.size || 0, mega: n, get: () => tsBytes(url(n), sig, () => {}) }); };
+    walk(node, "", 0);
+    for (const e of out.filter(x => /\.zip$/i.test(x.name))){ out.splice(out.indexOf(e), 1); await addZip(pjUrlReader(url(e.mega), e.size, sig), e.path.replace(/\.zip$/i, "") + "/"); }
+    src.label = node.name;
+  }
+  /* a small zip inside the folder (an EDL.zip, say) is opened too */
+  for (const e of out.filter(x => /\.zip$/i.test(x.name) && x.size < 3e7)){ out.splice(out.indexOf(e), 1); try { await addZip(pjBlobReader(new Blob([await e.get()])), e.path.replace(/\.zip$/i, "") + "/"); } catch (_) {} }
+  return out;
+}
+/* when there are several versions of a file, the likeliest final one: "final" in the name, then the highest number, then the newest path */
+const pjPick = list => list.slice().sort((a, b) => { const s = x => (/final/i.test(x.name) ? 1e6 : 0) + (+((x.name.match(/(\d+)(?=\D*$)/) || [0, 0])[1]) || 0); return s(b) - s(a) || b.path.localeCompare(a.path); })[0];
+async function pjRead(src, sig){
+  const all = await pjEntries(src, sig), P = { label: src.label || src.name || "project", count: all.length, videos: [], notes: [], project: [], music: [], srts: [], other: 0 };
+  for (const e of all){
+    if (PJ_VIDEO.test(e.name)){ P.videos.push(e.name); continue; }
+    if (/\.srt$/i.test(e.name) && e.size < 2e6){ P.srts.push(e); continue; }
+    if (PJ_AUDIO.test(e.name) && e.size < 4e8){ P.music.push(e); continue; }
+    if (/\.(drp|prproj|fcpbundle|drt|aep|veg)$/i.test(e.name) || /\.fcpbundle\//i.test(e.path)){ if (!P.project.includes(e.name)) P.project.push(e.name); continue; }
+    if (/\.edl$/i.test(e.name) && e.size < 5e6){ (P.edls = P.edls || []).push(e); continue; }
+    if (/\.(xml|fcpxml)$/i.test(e.name) && e.size < 5e7){ (P.xmls = P.xmls || []).push(e); continue; }
+    if (/\.(txt|md)$/i.test(e.name) && e.size < 6e4){ try { P.notes.push({ name: e.name, text: new TextDecoder().decode(await e.get()).trim().slice(0, 1500) }); } catch (_) {} continue; }
+    P.other++;
+  }
+  const txt = async e => new TextDecoder().decode(await e.get());
+  if (P.edls){ const e = pjPick(P.edls); try { const t = await txt(e); if (tsParseEDL(t, 30).events.length) P.edl = { name: e.name, text: t }; } catch (_) {} }
+  if (P.xmls){ for (const e of [pjPick(P.xmls)].concat(P.xmls)){ try { const t = await txt(e); if (tsParseXML(t).events.length){ P.xml = { name: e.name, text: t }; break; } } catch (_) {} } }
+  if (P.srts.length){ const e = pjPick(P.srts); try { P.srt = { name: e.name, cues: pjSrt(await txt(e)) }; } catch (_) {} }
+  P.srtNames = P.srts.map(e => e.name); delete P.srts; P.edlNames = (P.edls || []).map(e => e.name); P.xmlNames = (P.xmls || []).map(e => e.name); delete P.edls; delete P.xmls;
+  return P;
+}
+/* where a music file sits in the golden edit's sound: the frame-to-frame changes of the two loudness patterns (6 bands,
+   20 per second) are lined up at every offset. Comparing the changes, not the levels, keeps working when the music is
+   turned down under speech. */
+function pjMusicMatch(GB, MB){
+  const prep = B => { const n = B.n - 1, d = new Float32Array(n * 6);
+    for (let b = 0; b < 6; b++){ let m = 0, s = 0; for (let f = 0; f < n; f++){ const x = B.v[(f + 1) * 7 + b] - B.v[f * 7 + b]; d[f * 6 + b] = x; m += x; } m /= n;
+      for (let f = 0; f < n; f++){ d[f * 6 + b] -= m; s += d[f * 6 + b] ** 2; } s = Math.sqrt(s / n) || 1; for (let f = 0; f < n; f++) d[f * 6 + b] /= s; }
+    return { d, n }; };
+  const G = prep(GB), M = prep(MB), sc = [];
+  for (let off = -(M.n - 100); off <= G.n - 100; off++){
+    const a = Math.max(0, off), b = Math.min(G.n, M.n + off); if (b - a < 100) continue;
+    let s = 0; for (let f = a; f < b; f++){ const g = f * 6, m = (f - off) * 6; for (let k = 0; k < 6; k++) s += G.d[g + k] * M.d[m + k]; }
+    sc.push([off, s / ((b - a) * 6)]);
+  }
+  if (!sc.length) return { found: false, score: 0 };
+  const vals = sc.map(x => x[1]).sort((a, b) => a - b), p95 = vals[Math.floor(vals.length * 0.95)], best = sc.reduce((a, x) => x[1] > a[1] ? x : a);
+  const at = o => { const x = sc.find(q => q[0] === Math.round(o * 20)); return x ? x[1] : null; };
+  return { found: best[1] > Math.max(0.2, p95 + 0.08), off: best[0] / 20, score: +best[1].toFixed(3), p95: +p95.toFixed(3), dur: MB.n / 20, at };
+}
+/* captions: SRT cues (also tolerates WebVTT-style dots and stray BOMs) */
+function pjSrt(text){
+  const T = s => { const m = /(\d+):(\d+):(\d+)[,.](\d+)/.exec(s); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4] / Math.pow(10, m[4].length) : null; };
+  return String(text).replace(/^\uFEFF/, "").replace(/\r/g, "").split(/\n\s*\n/).map(b => { const l = b.trim().split("\n"), i = l.findIndex(x => /-->/.test(x)); if (i < 0) return null;
+    const [a, z] = l[i].split("-->"), t0 = T(a), t1 = T(z); return t0 != null && t1 > t0 ? { t0, t1, text: l.slice(i + 1).join(" ").replace(/<[^>]+>/g, "").trim() } : null; }).filter(Boolean);
+}
+/* the task's project, read once per tab */
+async function pjGet(t, sig){
+  if (t.proj) return t.proj;
+  const src = t.projUpload || (sc(t.n, "proj").trim() ? { mega: sc(t.n, "proj").trim() } : null); if (!src) return null;
+  t.proj = await pjRead(src, sig); return t.proj;
+}
 async function tsXmlText(t, sig){
   if (window.RR_XML) return window.RR_XML;                                      /* test hook */
   if (t.xmlUpload) return t.xmlUpload;
-  const url = sc(t.n, "xml").trim(); if (!url) return null;
+  const url = sc(t.n, "xml").trim(); if (!url){ const P = t.proj || (t.projUpload ? await pjGet(t, sig).catch(() => null) : null); return P && P.xml ? P.xml.text : null; }
   if (!(await canStream())) throw new Error("this browser can't read MEGA files directly");
   const node = await megaNode(url), link = parseMegaLink(url);
   const u = "/mega-stream/" + [link.root, link.key, megaHandle(node), node.name].map(encodeURIComponent).join("/");
@@ -3237,7 +3356,7 @@ async function tsXmlText(t, sig){
 async function tsEdlText(t, sig){
   if (window.RR_EDL) return window.RR_EDL;                                      /* test hook */
   if (t.edlUpload) return t.edlUpload;                                          /* an EDL uploaded in the Prompt Testing tab */
-  const url = sc(t.n, "edl").trim(); if (!url) return null;
+  const url = sc(t.n, "edl").trim(); if (!url){ const P = t.proj || (t.projUpload ? await pjGet(t, sig).catch(() => null) : null); return P && P.edl ? P.edl.text : null; }
   if (!(await canStream())) throw new Error("this browser can't read MEGA files directly");
   const node = await megaNode(url), link = parseMegaLink(url);
   const u = "/mega-stream/" + [link.root, link.key, megaHandle(node), node.name].map(encodeURIComponent).join("/");
@@ -3841,13 +3960,18 @@ async function tsRun(){
 $("tsRun").addEventListener("click", tsStart);
 /* Upload EDL button: green when this task has an EDL (a golden_edit_edl link in the sheet, or one uploaded here), red when not */
 function tsEdlBtn(){
-  document.querySelectorAll(".tsxml").forEach(x => { const up = !!(cur && cur.xmlUpload), link = !!(cur && sc(cur.n, "xml").trim());
+  document.querySelectorAll(".tsproj").forEach(x => { const up = !!(cur && cur.projUpload), link = !!(cur && sc(cur.n, "proj").trim());
+    x.classList.toggle("has", up || link); x.classList.remove("none");
+    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project";
+    x.title = up ? "Project folder uploaded (" + cur.projUpload.name + "). Click or drop another to replace it." : link ? "Project folder found in the sheet (MEGA). Click or drop a folder to use a different one."
+      : "Upload the editor's project folder as a zip, or drop the folder here: captions (.srt), music and any EDL / XML inside are checked too. Optional."; });
+  document.querySelectorAll(".tsxml").forEach(x => { const up = !!(cur && (cur.xmlUpload || (cur.proj && cur.proj.xml))), link = !!(cur && sc(cur.n, "xml").trim());
     x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);
     x.querySelector(".lbl").textContent = up || link ? "XML Found" : "Upload XML";
     x.title = up ? "XML uploaded for this task. Click to replace it." : link ? "XML found in the sheet's golden_edit_xml column (MEGA). Click to use a different file instead."
       : "No XML for this task. Click to upload the editor's XML timeline (Premiere / Final Cut XML): punch-ins, slow zooms and speeds are then read exactly."; });
   document.querySelectorAll(".tsedl:not(.tsxml)").forEach(b => {
-  const up = !!(cur && cur.edlUpload), link = !!(cur && sc(cur.n, "edl").trim());
+  const up = !!(cur && (cur.edlUpload || (cur.proj && cur.proj.edl))), link = !!(cur && sc(cur.n, "edl").trim());
   b.classList.toggle("has", up || link); b.classList.toggle("none", !!cur && !up && !link);
   b.querySelector(".lbl").textContent = up || link ? "EDL Found" : "Upload EDL";
   b.title = up ? "EDL uploaded for this task. Click to replace it." : link ? "EDL found in the sheet's golden_edit_edl column (MEGA). Click to use a different file instead."
@@ -3873,6 +3997,28 @@ async function tsEditUpload(e, want, stat = tsStat){
 $("tsXmlIn").addEventListener("change", e => tsEditUpload(e, "xml"));
 $("fcXmlIn").addEventListener("change", e => tsEditUpload(e, "xml", fcStat));
 $("fcEdlIn").addEventListener("change", e => tsEditUpload(e, "edl", fcStat));
+/* Upload Project: a zip, several files, or a folder dropped on the button */
+async function pjUpload(files, label){
+  if (!cur || !files.length) return; const t = cur;
+  t.projUpload = { files, name: label || (files.length === 1 ? files[0].file.name : files.length + " files") }; delete t.proj;
+  fcStat("Reading the project folder…");
+  try { const P = await pjGet(t, null); if (cur !== t) return;
+    const bits = [P.edl ? "an EDL" : "", P.xml ? "an XML" : "", P.srt ? "captions (" + P.srt.cues.length + ")" : "", P.music.length ? P.music.length + " sound file" + (P.music.length === 1 ? "" : "s") : "", P.project.length ? "the project file" : ""].filter(Boolean);
+    fcStat("Project loaded: " + (bits.join(", ") || "nothing the check uses") + (P.videos.length ? "; " + P.videos.length + " video" + (P.videos.length === 1 ? "" : "s") + " in it skipped" : "") + ". Press Check Files.");
+  } catch (err) { delete t.projUpload; delete t.proj; if (cur === t) fcStat("That project couldn't be read (" + (err.message || err) + ").", true); }
+  tsEdlBtn();
+}
+$("fcProjIn").addEventListener("change", e => { const fs = [...(e.target.files || [])].map(file => ({ file, path: file.webkitRelativePath || file.name })); e.target.value = ""; pjUpload(fs); });
+{ const b = $("fcProjIn").closest("label");
+  b.addEventListener("dragover", e => { e.preventDefault(); b.classList.add("drop"); });
+  b.addEventListener("dragleave", () => b.classList.remove("drop"));
+  b.addEventListener("drop", async e => { e.preventDefault(); b.classList.remove("drop");
+    const items = [...(e.dataTransfer.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean), out = [];
+    const walk = async (en, base) => { if (en.isFile){ out.push({ file: await new Promise((ok, no) => en.file(ok, no)), path: base + en.name }); return; }
+      const rd = en.createReader(); let batch; do { batch = await new Promise((ok, no) => rd.readEntries(ok, no)); for (const c of batch) await walk(c, base + en.name + "/"); } while (batch.length); };
+    for (const en of items) await walk(en, "");
+    if (!out.length) out.push(...[...(e.dataTransfer.files || [])].map(file => ({ file, path: file.name })));
+    pjUpload(out, items.length === 1 ? items[0].name : ""); }); }
 $("tsEdlIn").addEventListener("change", e => tsEditUpload(e, "edl"));
 /* the feedback line: Enter runs Retest; an unsent draft is kept per task */
 $("tsFb").addEventListener("keydown", e => { if (e.key === "Enter"){ e.preventDefault(); tsStart(); } });
@@ -4381,13 +4527,14 @@ async function fcRun(){
   $("fcRun").disabled = true; $("fcStop").hidden = false; $("fcPw").hidden = true;
   const mine = () => cur === task, prog = m => { if (mine()) fcStat(m + "…"); };
   try {
-    let edlText = null, xmlText = null;
+    let edlText = null, xmlText = null, P = null, pjErr = "";
+    try { if (task.projUpload || sc(task.n, "proj").trim()){ prog("Reading the project folder"); P = await pjGet(task, sig); } } catch (e) { if (e.name === "AbortError") throw e; pjErr = e.message || String(e); }
     try { prog("Reading the EDL"); edlText = await tsEdlText(task, sig); } catch (e) { if (e.name === "AbortError") throw e; }
     try { prog("Reading the XML"); xmlText = await tsXmlText(task, sig); } catch (e) { if (e.name === "AbortError") throw e; }
     if (!edlText && !xmlText) throw new Error("This task has no EDL or XML yet. Upload one (or both) first.");
     const clips = v.clips.slice();
     /* the measurements are kept for this tab, so a second press (e.g. after entering the password) goes straight to Claude */
-    const key = [task.key, v.gold.url, clips.map(c => c.url).join(","), edlText ? hashText(edlText) : "", xmlText ? hashText(xmlText) : ""].join("|");
+    const key = [task.key, v.gold.url, clips.map(c => c.url).join(","), edlText ? hashText(edlText) : "", xmlText ? hashText(xmlText) : "", P ? P.label + P.count + P.music.map(m => m.name + m.size).join(",") : ""].join("|");
     const measureAll = async () => {
     /* the golden edit: its frame rate, length and a change value for every frame, plus small fingerprints */
     prog("Reading the golden edit");
@@ -4398,7 +4545,21 @@ async function fcRun(){
     const rot = (info.rotation || 0) % 180 !== 0, aspect = rot ? info.height / info.width : info.width / info.height;
     prog("Matching to source clips: reading the golden edit");
     const G = await tsFingerprint(goldBlob, sig, aspect, 10, () => {});
-    let GB = null; try { GB = tsBands(await tsDecode16k(await goldBlob.arrayBuffer(), gdur + 1)); } catch (e) { if (e.name === "AbortError") throw e; }
+    let GB = null; try { GB = tsBands(await tsDecode16k(await goldBlob.arrayBuffer(), gdur + 1)); }
+      catch (e) { if (e.name === "AbortError") throw e; }
+    /* music and sound files from the project folder: is each one heard in the golden edit, and from when? */
+    const musicRes = [];
+    if (P && P.music.length && GB){
+      const xa = xmlText ? (tsParseXML(xmlText).audio || []) : [];
+      for (const m of P.music.slice().sort((a, b) => b.size - a.size).slice(0, 4)){
+        prog("Listening for " + m.name + " in the golden edit");
+        try { const MB = tsBands(await tsDecode16k(await m.get(), 600)), r = pjMusicMatch(GB, MB);
+          const xi = xa.find(a => tsNormName(a.name) === tsNormName(m.name)); r.exp = xi ? xi.r0 - (xi.s || 0) : null; r.expAt = xi ? xi.r0 : null;
+          r.expScore = r.exp != null ? r.at(r.exp) : null; delete r.at;
+          musicRes.push({ name: m.name, ...r }); }
+        catch (e) { if (e.name === "AbortError") throw e; musicRes.push({ name: m.name, err: e.message || String(e) }); }
+      }
+    }
     const SB = new Array(clips.length).fill(null);
     const srcs = new Array(clips.length).fill(null), pct = new Array(clips.length).fill(0), warn = [];
     const show = () => prog("Matching to source clips: reading " + clips.length + " clip" + (clips.length === 1 ? "" : "s") + " " + Math.round(pct.reduce((a, b) => a + b, 0) / clips.length * 100) + "%");
@@ -4552,12 +4713,15 @@ async function fcRun(){
       res.audio = { ok: 0, off: 0, na: 0 };
       if (GB) rows.forEach(r => {
         if (r.ci < 0 || r.doubt || !SB[r.ci] || !(r.speed >= 0.3 && r.speed <= 3) || r.r1 - r.r0 < 1.2){ res.audio.na++; return; }
+        /* where the project's music clearly is the soundtrack, the clip's own sound isn't there to compare */
+        if (musicRes.some(m => m.found && m.score > 0.45 && Math.min(r.r1, m.off + m.dur) - Math.max(r.r0, m.off) > 0.25 * (r.r1 - r.r0))){ res.audio.na++; return; }
         const S = SB[r.ci], a = Math.ceil((r.r0 + 0.25) * 20), b = Math.floor((r.r1 - 0.25) * 20);
         const corr = off => { const gv = [], sv = [];
           for (let f = a; f < b && f < GB.n; f++){ const s = Math.round((r.s0 + off + (f / 20 - r.r0) * r.speed) * 20); if (s < 0 || s >= S.n) continue; gv.push(GB.v[f * 7 + 6]); sv.push(S.v[s * 7 + 6]); }
           if (gv.length < 16) return null; const mg = gv.reduce((x, y) => x + y, 0) / gv.length, ms = sv.reduce((x, y) => x + y, 0) / sv.length;
           let n = 0, dg = 0, ds = 0; for (let i = 0; i < gv.length; i++){ const p = gv[i] - mg, q = sv[i] - ms; n += p * q; dg += p * p; ds += q * q; }
-          return dg > 1 && ds > 1 ? n / Math.sqrt(dg * ds) : null; };
+          /* a silent or near-constant stretch in the golden edit (the shot's sound muted) has nothing to compare */
+          return dg > 6.25 * gv.length && ds > 1 && Math.max(...gv) > -55 ? n / Math.sqrt(dg * ds) : null; };
         const c0 = corr(0); if (c0 == null){ res.audio.na++; return; }
         if (c0 >= 0.5){ res.audio.ok++; return; }
         let best = null; for (let off = -15; off <= 15; off += 0.05){ if (Math.abs(off) < 0.2) continue; const c = corr(off); if (c != null && (!best || c > best.c)) best = { off, c }; }
@@ -4639,12 +4803,12 @@ async function fcRun(){
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
     files.forEach(f => { delete f.doubt; });
-    return { files, warn, gdur, aspect, srcDur: srcs.map(s => s ? s.dur : 0) };
+    return { files, warn, gdur, aspect, srcDur: srcs.map(s => s ? s.dur : 0), musicRes };
     };
     let M;
     if (fcCache && fcCache.key === key) M = structuredClone(fcCache.M);
     else { M = await measureAll(); fcCache = { key, M: structuredClone(M) }; }
-    const { files, warn, gdur, aspect, srcDur = [] } = M;
+    const { files, warn, gdur, aspect, srcDur = [], musicRes = [] } = M;
     const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
     const fcFl = (r, arr) => { const H = !!((r.flipH && !r.flipBad) || r.mirror), Vv = !!(r.flipV && !r.flipBad); return H || Vv ? arr.map(c => fcFlip(c, H, Vv)) : arr; };
     /* Claude looks at the doubtful shots: golden-edit frames next to the file's source frames */
@@ -4796,6 +4960,29 @@ async function fcRun(){
         doubt.splice(doubt.indexOf(d), 1);
       }
     }
+    /* captions from the project's .srt: is text on screen during each cue? Checked like titles: the golden frame against
+       the source frame under it (shots from the XML if there is one, else the EDL) */
+    const caps = P && P.srt ? { name: P.srt.name, list: [] } : null;
+    if (caps){
+      const base = files.find(f => f.kind === "XML") || files[0];
+      for (const c of P.srt.cues.slice(0, 40)){
+        const it = { t0: c.t0, t1: c.t1, text: c.text, ok: null }; caps.list.push(it);
+        const pts = (c.t1 - c.t0 > 0.6 ? [c.t0 + 0.15, (c.t0 + c.t1) / 2, c.t1 - 0.15] : [(c.t0 + c.t1) / 2]).filter(t => t < gdur - 0.05), seen = [];
+        prog("Checking the captions");
+        for (const t of pts){
+          const r = base && base.rows.find(q => t >= q.r0 && t < q.r1 && q.ci >= 0); if (!r) continue;
+          try { const g = (await fcGrab(v.gold.url, [t], FW, FH, sig))[0], s = fcFl(r, await fcGrab(clips[r.ci].url, [r.s0 + (t - r.r0) * r.speed], FW, FH, sig))[0];
+            if (!g || !s) continue; const z = fcZoomMatch(s, g); if (Math.min(z.e, z.same) >= 10) continue;
+            /* the same shot just outside the caption, when there is a moment of it with no caption, as the "nothing on top" level */
+            const out = [r.r0 + 0.1, r.r1 - 0.1].find(x => x > r.r0 && x < r.r1 && !P.srt.cues.some(q => x >= q.t0 - 0.1 && x <= q.t1 + 0.1));
+            let fout = 0.01; if (out != null){ const g2 = (await fcGrab(v.gold.url, [out], FW, FH, sig))[0], s2 = fcFl(r, await fcGrab(clips[r.ci].url, [r.s0 + (out - r.r0) * r.speed], FW, FH, sig))[0]; if (g2 && s2){ const z2 = fcZoomMatch(s2, g2); fout = fcDiffFrac(s2, g2, z2); } }
+            const fin = fcDiffFrac(s, g, z); seen.push(fin > Math.max(0.01, 2 * fout + 0.005) ? 1 : fin < 0.004 ? 0 : -1);
+          } catch (e) { if (e.name === "AbortError") throw e; }
+        }
+        it.st = seen; const yes = seen.filter(x => x === 1).length, no = seen.filter(x => x === 0).length;
+        it.ok = yes >= Math.max(1, Math.ceil(seen.length / 2)) ? true : seen.length && no === seen.length ? false : null;
+      }
+    }
     /* zoom: every shot the file zooms (scale, slow zoom keyframes) and every shot found zoomed in the edit. The golden
        frame is matched against the source frame at the zoom that fits best, and that zoom is compared with the file's. */
     let gDims = null;
@@ -4898,7 +5085,10 @@ async function fcRun(){
       const bad = f.missing.length >= Math.max(1, Math.ceil(0.5 * new Set(f.rows.map(r => r.clip)).size)) || !f.len.ok && Math.abs(f.len.file - f.len.gold) > 1 || f.shots.bad > Math.max(2, 0.3 * f.n) || f.cuts.off > Math.max(2, 0.3 * f.cuts.expected);
       f.verdict = checked < 0.5 * f.n && !high ? "unsure" : bad ? "bad" : high === 0 ? "ok" : "mostly";
     });
-    task.fcRes = { at: Date.now(), files, warn, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
+    const proj = P ? { label: P.label, count: P.count, edl: P.edl && P.edl.name, xml: P.xml && P.xml.name, edlNames: P.edlNames, xmlNames: P.xmlNames, srtNames: P.srtNames, srt: P.srt && P.srt.name,
+      music: P.music.map(m => m.name), project: P.project, notes: P.notes, videos: P.videos.length, other: P.other, caps, musicRes,
+      usedEdl: !!(P.edl && !task.edlUpload && !sc(task.n, "edl").trim()), usedXml: !!(P.xml && !task.xmlUpload && !sc(task.n, "xml").trim()) } : pjErr ? { err: pjErr } : null;
+    task.fcRes = { at: Date.now(), files, warn, proj, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
     if (mine()){ fcRender(); fcStat("Done. Click a time to play that moment in the golden edit."); }
   } catch (e) {
     if (e.name === "AbortError"){ if (mine()) fcStat("Stopped."); }
@@ -4907,6 +5097,26 @@ async function fcRun(){
   } finally {
     fcBusy = false; fcCtl = null; $("fcRun").disabled = false; $("fcStop").hidden = true;
   }
+}
+/* the project folder: what was found in it, captions and music */
+function fcProjCard(J, li){
+  if (J.err) return '<div class="cscard"><div class="cshead"><span class="csname">Project folder</span><span class="csbadge unsure">Couldn\'t read</span></div><p class="fcnote">' + esc(J.err) + "</p></div>";
+  const found = [J.edl ? "EDL (" + J.edl + (J.usedEdl ? ", used above" : "") + ")" : "", J.xml ? "XML (" + J.xml + (J.usedXml ? ", used above" : "") + ")" : "", J.srt ? "captions (" + J.srt + (J.srtNames.length > 1 ? "; " + (J.srtNames.length - 1) + " older version" + (J.srtNames.length > 2 ? "s" : "") + " ignored" : "") + ")" : "",
+    J.music.length ? J.music.length + " sound file" + (J.music.length === 1 ? "" : "s") + " (" + J.music.join(", ") + ")" : "", J.project.length ? "project file (" + J.project.join(", ") + ")" : "", J.notes.length ? J.notes.length + " text note" + (J.notes.length === 1 ? "" : "s") : ""].filter(Boolean);
+  const facts = [li("ok", "Found " + J.count + " file" + (J.count === 1 ? "" : "s") + ": " + (found.join("; ") || "nothing the check uses") + (J.videos ? "; " + J.videos + " video" + (J.videos === 1 ? "" : "s") + " skipped (not downloaded)" : ""))];
+  let bad = 0, warnN = 0;
+  if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false).length; bad += n; if (y + n < L.length) warnN++;
+    facts.push(li(n ? "bad" : y === L.length ? "ok" : "warn", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d").join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " not on screen in the golden edit" : "") + (L.length - y - n ? "; " + (L.length - y - n) + " can't be told" : "")))); }
+  (J.musicRes || []).forEach(m => {
+    if (m.err){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + " couldn't be read (" + esc(m.err) + ").")); return; }
+    if (!m.found){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + ": not picked out in the golden edit's sound (not used, or too quiet under other sound to tell)" + (m.expAt != null ? "; the XML places it at " + fcG(m.expAt) : "") + ".")); return; }
+    const start = Math.max(0, m.off), into = m.off < 0 ? -m.off : 0, agree = m.exp == null ? null : Math.abs(m.off - m.exp) <= 0.15 || (m.expScore != null && m.expScore >= 0.9 * m.score);
+    if (agree === false) bad++;
+    facts.push(li(agree === false ? "bad" : "ok", "Music: " + esc(m.name) + " is heard in the golden edit from " + fcG(start) + (into > 0.05 ? " (starting " + into.toFixed(2) + " s into the song)" : "") + (agree === true ? ", where the XML places it" : agree === false ? ", but the XML places it " + (m.exp > m.off ? "later" : "earlier") + " (song start at " + fcFmt(Math.max(0, m.exp)) + (m.exp < 0 ? ", " + (-m.exp).toFixed(2) + " s in" : "") + ")" : "") + "."));
+  });
+  const word = bad ? ["possibly_edited", "Check below"] : warnN ? ["unsure", "Partly checked"] : ["raw", "Matches"];
+  return '<div class="cscard"><div class="cshead"><span class="csname">Project folder</span><span class="csbadge ' + word[0] + '">' + word[1] + '</span></div><ul class="fcfacts">' + facts.join("") + "</ul>"
+    + (J.notes.length ? '<details class="csmeta"><summary>Notes in the folder (' + J.notes.length + ")</summary><ul>" + J.notes.map(n => "<li><b>" + esc(n.name) + ":</b> " + esc(n.text) + "</li>").join("") + "</ul></details>" : "") + "</div>";
 }
 function fcRender(){
   const out = $("fcOut"), R = cur && cur.fcRes;
@@ -4937,6 +5147,7 @@ function fcRender(){
       + (f.notes.length ? '<details class="csmeta"><summary>Notes (' + f.notes.length + ")</summary><ul>" + f.notes.map(n => "<li>" + fcLinks(esc(n)) + "</li>").join("") + "</ul></details>" : "") + "</div>";
   };
   let h = R.files.map(card).join("");
+  if (R.proj) h += fcProjCard(R.proj, li);
   if (R.warn.length || R.claude) h += '<p class="fcnote">' + [R.warn.length ? "Note: " + esc(R.warn.join("; ")) + "." : "", R.claude ? esc(R.claude.model + " looked at the doubtful shots · ≈ $" + (R.claude.cost_usd || 0).toFixed(3)) : "", "Checked " + new Date(R.at).toLocaleString() + "."].filter(Boolean).join(" ") + "</p>";
   out.innerHTML = h;
 }
