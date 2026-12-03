@@ -3970,7 +3970,7 @@ function tsEdlBtn(){
     x.querySelector(".lbl").textContent = up || link ? "XML Found" : "Upload XML";
     x.title = up ? "XML uploaded for this task. Click to replace it." : link ? "XML found in the sheet's golden_edit_xml column (MEGA). Click to use a different file instead."
       : "No XML for this task. Click to upload the editor's XML timeline (Premiere / Final Cut XML): punch-ins, slow zooms and speeds are then read exactly."; });
-  document.querySelectorAll(".tsedl:not(.tsxml)").forEach(b => {
+  document.querySelectorAll(".tsedl:not(.tsxml):not(.tsproj)").forEach(b => {
   const up = !!(cur && (cur.edlUpload || (cur.proj && cur.proj.edl))), link = !!(cur && sc(cur.n, "edl").trim());
   b.classList.toggle("has", up || link); b.classList.toggle("none", !!cur && !up && !link);
   b.querySelector(".lbl").textContent = up || link ? "EDL Found" : "Upload EDL";
@@ -4767,6 +4767,22 @@ async function fcRun(){
       /* speed: the golden edit's frames against the source played at the file's speed and at faster and slower speeds,
          pinned at the shot's middle. The file's speed has to fit clearly best; a clearly better other speed is flagged. */
       res.speed = { changed: 0, ok: 0, bad: 0, unsure: 0, list: [] };
+      const sndSpeed = (r, sp) => {
+        if (!GB || !SB[r.ci] || r.r1 - r.r0 < 1.2) return { v: null };
+        if (musicRes.some(m => m.found && m.score > 0.45 && Math.min(r.r1, m.off + m.dur) - Math.max(r.r0, m.off) > 0.25 * (r.r1 - r.r0))) return { v: null };
+        const Sb = SB[r.ci], a = Math.ceil((r.r0 + 0.2) * 20), b = Math.floor((r.r1 - 0.2) * 20), mid = (r.r0 + r.r1) / 2, sm = r.s0 + (mid - r.r0) * r.speed, dir = r.speed < 0 ? -1 : 1;
+        const gv = []; for (let f = a; f < b && f < GB.n; f++) gv.push(GB.v[f * 7 + 6]);
+        if (gv.length < 20) return { v: null };
+        const mg = gv.reduce((x, y) => x + y, 0) / gv.length, dg = gv.reduce((x, y) => x + (y - mg) ** 2, 0); if (dg < 6.25 * gv.length || Math.max(...gv) < -55) return { v: null };
+        const corr = (rate, off) => { const sv = []; for (let f = a; f < a + gv.length; f++){ const s = Math.round((sm + off + (f / 20 - mid) * rate * dir) * 20); if (s < 0 || s >= Sb.n) return null; sv.push(Sb.v[s * 7 + 6]); }
+          const ms = sv.reduce((x, y) => x + y, 0) / sv.length; let n = 0, ds = 0; for (let i = 0; i < gv.length; i++){ const q = sv[i] - ms; n += (gv[i] - mg) * q; ds += q * q; } return ds > 1 ? n / Math.sqrt(dg * ds) : null; };
+        const best = rate => { let m = -1; for (let off = -0.15; off <= 0.151; off += 0.05){ const c = corr(rate, off); if (c != null && c > m) m = c; } return m; };
+        const rates = [...new Set([sp, sp * 0.8, sp * 0.9, sp * 1.1, sp * 1.25, 1].map(x => +x.toFixed(3)))], cs = rates.map(best), cf = cs[0];
+        let bi = 0; cs.forEach((c, i) => { if (c > cs[bi]) bi = i; }); const other = Math.max(...cs.slice(1));
+        if (cf >= 0.6 && cf >= other + 0.12) return { v: "ok", c: +cf.toFixed(2), other: +other.toFixed(2) };
+        if (bi && cs[bi] >= 0.75 && cs[bi] - cf >= 0.3) return { v: "bad", rate: rates[bi], c: +cf.toFixed(2), other: +cs[bi].toFixed(2) };
+        return { v: null, c: +cf.toFixed(2), other: +other.toFixed(2) };
+      };
       const inBl = t => blend.some(w => t > w[0] - 0.02 && t < w[1] + 0.02);
       rows.forEach(r => {
         if (r.ci < 0 || !srcs[r.ci] || r.revFound) return;
@@ -4775,17 +4791,23 @@ async function fcRun(){
         if (r.rampOk){ if (changed){ if (r.status === "confirmed"){ res.speed.ok++; r.speedOk = true; } else res.speed.unsure++; } return; }
         const S = srcs[r.ci], Gx = (r.flipH && !r.flipBad) || r.mirror ? fcMirror(G, true, false) : G;
         let ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.08 && G.times[k] <= r.r1 - 0.08 && !inBl(G.times[k])) ks.push(k);
-        if (ks.length < 5 || r.status === "contradicted" || r.doubt){ if (changed) res.speed.unsure++; return; }
+        if (r.status === "contradicted" || r.doubt){ if (changed) res.speed.unsure++; return; }
+        /* the sound: what's said speeds up with the picture, so in a talking shot the loudness pattern at the file's speed has
+           to line up clearly better than at other speeds, even when the picture barely moves */
+        const snd = sndSpeed(r, sp); r.sndSpd = snd;
+        const sayBad = rate => { res.speed.bad++; const was = r.status; r.status = "contradicted";
+          if (was === "confirmed") res.shots.ok--; else if (was === "consistent") res.shots.still--; res.shots.bad++;
+          issue({ t: r.r0, type: "speed", sev: "high", label: "Wrong speed", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the golden edit plays " + stem(clips[r.ci].name) + " at about " + rate.toFixed(2).replace(/\.?0+$/, "") + "x there, but the " + kind + " says " + sp.toFixed(2).replace(/\.?0+$/, "") + "x." }); };
+        if (ks.length < 5){ if (snd.v === "ok"){ if (changed){ res.speed.ok++; r.speedOk = "sound"; } } else if (snd.v === "bad") sayBad(snd.rate); else if (changed) res.speed.unsure++; return; }
         if (ks.length > 14) ks = Array.from({ length: 14 }, (_, i) => ks[Math.floor((i + 0.5) * ks.length / 14)]);
         const mid = (r.r0 + r.r1) / 2, sm = r.s0 + (mid - r.r0) * r.speed, dir = r.speed < 0 ? -1 : 1;
         const KS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2], ds = KS.map(k => ks.reduce((a, q) => a + tsNearMin(Gx, q, S, sm + (G.times[q] - mid) * sp * k * dir), 0) / ks.length);
         let bi = 3; ds.forEach((d, i) => { if (d < ds[bi]) bi = i; });
         r.spd = ds.map(d => +d.toFixed(3));
-        if (bi !== 3 && ds[bi] < 0.7 * ds[3] && ds[bi] < 0.35 && ds[3] > 0.12){
-          res.speed.bad++; const was = r.status; r.status = "contradicted";
-          if (was === "confirmed") res.shots.ok--; else if (was === "consistent") res.shots.still--;  res.shots.bad++;
-          issue({ t: r.r0, type: "speed", sev: "high", label: "Wrong speed", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the golden edit plays " + stem(clips[r.ci].name) + " at about " + (sp * KS[bi]).toFixed(2).replace(/\.?0+$/, "") + "x there, but the " + kind + " says " + sp.toFixed(2).replace(/\.?0+$/, "") + "x." });
-        } else if (ds[3] < 0.75 * Math.min(ds[2], ds[4])){ if (changed){ res.speed.ok++; r.speedOk = true; } }
+        const picBad = bi !== 3 && ds[bi] < 0.7 * ds[3] && ds[bi] < 0.35 && ds[3] > 0.12, picOk = ds[3] < 0.75 * Math.min(ds[2], ds[4]);
+        if (picBad && snd.v !== "ok") sayBad(sp * KS[bi]);
+        else if (snd.v === "bad" && !picOk) sayBad(snd.rate);
+        else if (picOk || snd.v === "ok"){ if (changed){ res.speed.ok++; r.speedOk = picOk ? true : "sound"; } }
         else if (changed) res.speed.unsure++;
       });
       res.size = meta.size || null; res.fmt = meta.kind || kind.toLowerCase();
@@ -5026,7 +5048,7 @@ async function fcRun(){
       }
       const zf = z => z.toFixed(2).replace(/\.?0+$/, "") + "x", sh = it => "Shot " + it.idx + " (" + fcGR(it.t0, it.t1) + ")";
       f.zoom.list.forEach(it => {
-        const m = it.meas, desc = arr => arr.length === 2 && Math.abs(Math.log(arr[1] / arr[0])) >= Math.log(1.03) ? (arr[1] > arr[0] ? "a slow zoom in from " : "a slow zoom out from ") + zf(arr[0]) + " to " + zf(arr[1]) : "zoomed " + zf(arr[arr.length - 1]);
+        const m = it.meas, desc = arr => arr.length === 2 && Math.abs(Math.log(arr[1] / arr[0])) >= Math.log(1.05) ? (arr[1] > arr[0] ? "a slow zoom in from " : "a slow zoom out from ") + zf(arr[0]) + " to " + zf(arr[1]) : "zoomed " + zf(arr[arr.length - 1]);
         if (it.ok === null) f.notes.push(sh(it) + ": the zoom couldn't be measured (the golden frames didn't line up with the source clearly).");
         else if (it.found) f.notes.push(sh(it) + " is " + desc(m) + " in the golden edit" + (f.kind === "EDL" ? " (EDLs don't record zooms)." : " (the XML doesn't record it)."));
         else if (it.more) f.notes.push(sh(it) + " is " + desc(m) + " in the golden edit, more than the XML's " + it.file.map(s => Math.round(s) + "%").join(" to ") + " (" + desc(it.exp) + "): probably another zoom effect the XML doesn't record.");
@@ -5136,7 +5158,8 @@ function fcRender(){
     if (f.zoom && f.zoom.list.length){ const Z = f.zoom.list, more = Z.filter(z => z.more).length, ok = Z.filter(z => z.ok && !z.found && !z.more).length, fd = Z.filter(z => z.found).length, bad = Z.filter(z => z.ok === false).length, un = Z.filter(z => z.ok === null).length, sl = Z.filter(z => z.slow).length;
       facts.push(li(bad ? "bad" : un || more || (fd && f.kind === "XML") ? "warn" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
     if (f.speed && f.speed.changed + f.speed.bad){ const S = f.speed, sp = [...new Set(S.list.map(x => x.toFixed(2).replace(/\.?0+$/, "") + "x"))].sort((a, b) => parseFloat(a) - parseFloat(b)).join(", ");
-      facts.push(li(S.bad ? "bad" : S.unsure ? "warn" : "ok", "Speed: " + S.changed + " shot" + (S.changed === 1 ? "" : "s") + " sped up or slowed down (" + sp + "): " + [S.ok ? S.ok + " confirmed by the golden edit's motion" : "", S.unsure ? S.unsure + " can't be told (the picture barely moves, or the shot is too short)" : "", S.bad ? S.bad + " at a different speed in the golden edit" : ""].filter(Boolean).join("; "))); }
+      /* not a warning when nothing disagrees: a shot that's too short or too still to measure isn't a problem */
+      facts.push(li(S.bad ? "bad" : "ok", "Speed: the " + f.kind + " plays " + S.changed + " shot" + (S.changed === 1 ? "" : "s") + " faster or slower than normal (" + sp + "): " + [S.ok ? S.ok + " confirmed by the golden edit's picture or sound" : "", S.unsure ? S.unsure + " too short or too still to measure, nothing disagrees" : "", S.bad ? S.bad + " at a different speed in the golden edit" : ""].filter(Boolean).join("; "))); }
     if ((f.fx || []).length){ const X = f.fx, cnt = {}; X.forEach(x => { const k = { gen: "generated", title: "text", image: "image", pip: "picture-in-picture", flip: "mirrored", rev: "reversed", moved: "reframed" }[x.type]; cnt[k] = (cnt[k] || 0) + 1; });
       const seen = X.filter(x => x.ok === true).length, no = X.filter(x => x.ok === false).length, un = X.length - seen - no;
       facts.push(li(no ? "bad" : un ? "warn" : "ok", "Effects: " + X.length + " (" + Object.entries(cnt).map(([k, n]) => n + " " + k).join(", ") + ")" + (seen === X.length ? ", all seen in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (un ? "; " + un + " not checked or can't be told (see Notes)" : "")))); }
