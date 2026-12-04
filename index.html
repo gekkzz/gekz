@@ -5113,7 +5113,7 @@ async function fcRun(){
           const u = x.under, nm = x.type === "title" ? "text" + (x.o.text ? " \u201c" + x.o.text + "\u201d" : "") : "an image (" + stem(x.o.clip || "image") + ")";
           x.label = nm;
           /* text is read by Claude afterwards; what's decided here is only used if that isn't possible */
-          if (!u){ x.later = () => f.notes.push(fcGR(x.t0, x.t1) + ": " + nm + " on top; the shot under it isn't a source clip, so it couldn't be checked."); continue; }
+          if (!u){ x.later = () => f.notes.push(fcGR(x.t0, x.t1) + ": " + nm + " on screen; the shot behind it isn't a source clip, so it couldn't be checked."); continue; }
 
           const out = u.r1 - u.r0 > (x.t1 - x.t0) + 0.4 ? (x.t0 - u.r0 > u.r1 - x.t1 ? (u.r0 + x.t0) / 2 : (x.t1 + u.r1) / 2) : null;
           const tt = [m].concat(out != null && (out < x.t0 - 0.1 || out > x.t1 + 0.1) ? [out] : []), fr = [];
@@ -5121,8 +5121,8 @@ async function fcRun(){
             if (g && s){ const z = fcZoomMatch(s, g); fr.push({ ok: Math.min(z.e, z.same) < 10, frac: fcDiffFrac(s, g, z) }); } }
           if (fr[0] && fr[0].ok){ const fin = fr[0].frac, fout = fr[1] ? fr[1].frac : 0.01; x.st = [+(fin * 100).toFixed(1), +(fout * 100).toFixed(1)];
             x.ok = fin > Math.max(0.012, 2 * fout + 0.006) ? true : fin < 0.004 ? false : null; }
-          x.later = () => { if (x.ok === false) f.issues.push({ t: x.t0, type: "title", sev: "high", label: x.type === "title" ? "Text not in the edit" : "Image not in the edit", text: "The " + f.kind + " puts " + nm + " on top at " + fcGR(x.t0, x.t1) + ", but the golden edit shows the shot with nothing on it there." });
-            else if (x.ok === null) f.notes.push(fcGR(x.t0, x.t1) + ": " + nm + " on top couldn't be confirmed in the golden edit" + (x.type === "title" ? " (the words themselves aren't read)" : "") + "."); };
+          x.later = () => { if (x.ok === false) f.issues.push({ t: x.t0, type: "title", sev: "high", label: x.type === "title" ? "Text not in the edit" : "Image not in the edit", text: "The " + f.kind + " has " + nm + " on screen at " + fcGR(x.t0, x.t1) + ", but the golden edit shows the shot with nothing on it there." });
+            else if (x.ok === null) f.notes.push(fcGR(x.t0, x.t1) + ": " + nm + " on screen couldn't be confirmed in the golden edit" + (x.type === "title" ? " (the words themselves aren't read)" : "") + "."); };
           if (x.type !== "title") { x.later(); delete x.later; }
         }
         if (x.type === "pip"){
@@ -5334,7 +5334,12 @@ async function fcRun(){
       prog("Asking Claude to read " + tUniq.length + " piece" + (tUniq.length === 1 ? "" : "s") + " of on-screen text");
       try {
         const TW = aspect >= 1 ? 480 : Math.round(480 * aspect), TH = aspect >= 1 ? Math.round(480 / aspect) : 480, frames = [];
-        for (const [i, it] of tUniq.entries()){ stepP("Grabbing frames for the text check", i, tUniq.length); frames.push((await fcGrab(v.gold.url, [(it.t0 + it.t1) / 2], TW, TH, sig))[0]); }
+        /* the middle of the text's time, unless that frame is (nearly) black, as in a flash or dip between shots: then a
+           moment a little earlier or later, where the text should still be up */
+        const dark = c => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let s = 0, s2 = 0, n = 0; for (let k = 0; k < d.length; k += 32){ const l = 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2]; s += l; s2 += l * l; n++; } const m = s / n; return m < 30 || Math.sqrt(Math.max(0, s2 / n - m * m)) < 12; };
+        for (const [i, it] of tUniq.entries()){ stepP("Grabbing frames for the text check", i, tUniq.length); const L = it.t1 - it.t0;
+          let pick = null; for (const t of [it.t0 + L / 2, it.t0 + L * 0.3, it.t0 + L * 0.7, it.t0 + L * 0.15, it.t0 + L * 0.85]){ const c = (await fcGrab(v.gold.url, [t], TW, TH, sig))[0]; if (!c) continue; if (!pick) pick = c; if (!dark(c)){ pick = c; break; } }
+          frames.push(pick); }
         const per = aspect >= 1 ? 2 : 4, rowsPer = aspect >= 1 ? 4 : 3, sheets = [];
         for (let p0 = 0; p0 < frames.length; p0 += per * rowsPer){
           const part = frames.slice(p0, p0 + per * rowsPer), rowsN = Math.ceil(part.length / per), c = document.createElement("canvas"); c.width = per * (TW + 8) + 8; c.height = rowsN * (TH + 30) + 8;
@@ -5359,8 +5364,8 @@ async function fcRun(){
       if (it.x && !it.text && (q.verdict === "shown" || q.verdict === "different")){ target.ok = true; it.x.label = "text \u201c" + q.seen_text + "\u201d"; delete it.x.later;
         const f = files.find(F => (F.fx || []).includes(it.x)); f.notes.push(fcGR(it.t0, it.t1) + ": text is on screen, reading \u201c" + q.seen_text + "\u201d (the " + f.kind + " doesn't include the words)."); return; }
       if (it.x){ const f = files.find(F => (F.fx || []).includes(it.x)); delete it.x.later;
-        if (q.verdict === "different") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text doesn't match", text: "The " + f.kind + " puts text \u201c" + it.text + "\u201d on top at " + fcGR(it.t0, it.t1) + ", but the golden edit shows \u201c" + q.seen_text + "\u201d there." });
-        if (q.verdict === "missing") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text not in the edit", text: "The " + f.kind + " puts text \u201c" + it.text + "\u201d on top at " + fcGR(it.t0, it.t1) + ", but there's no text on screen in the golden edit there." }); }
+        if (q.verdict === "different") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text doesn't match", text: "The " + f.kind + " has text \u201c" + it.text + "\u201d on screen at " + fcGR(it.t0, it.t1) + ", but the golden edit shows \u201c" + q.seen_text + "\u201d there." });
+        if (q.verdict === "missing") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text not in the edit", text: "The " + f.kind + " has text \u201c" + it.text + "\u201d on screen at " + fcGR(it.t0, it.t1) + ", but there's no text on screen in the golden edit there." }); }
     });
     files.forEach(f => (f.fx || []).forEach(x => { if (x.later){ x.later(); delete x.later; } }));
     if (doubt.length){
