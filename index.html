@@ -4624,9 +4624,10 @@ const fcYield = () => new Promise(res => { const ch = new MessageChannel(); ch.p
 const fcPainted = v => document.hidden || !v.requestVideoFrameCallback ? fcSleep(120) : Promise.race([new Promise(res => v.requestVideoFrameCallback(() => res())), fcSleep(250)]);
 const fcPool = new Map();
 function fcPoolClose(){ fcPool.forEach(p => { try { p.v.removeAttribute("src"); p.v.load(); } catch (_) {} }); fcPool.clear(); }
-async function fcGrab(url, times, W, H, sig){
-  let P = fcPool.get(url);
-  if (!P){ const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; P = { v, lock: Promise.resolve(), ready: null }; fcPool.set(url, P); }
+async function fcGrab(url, times, W, H, sig, key){
+  /* key: a separate, newly opened video for the same file (the double-check of flags reads its frames afresh) */
+  key = key ? url + "#" + key : url; let P = fcPool.get(key);
+  if (!P){ const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; P = { v, lock: Promise.resolve(), ready: null }; fcPool.set(key, P); }
   const run = P.lock.then(() => fcGrab1(P, times, W, H, sig)); P.lock = run.catch(() => {}); return run;
 }
 async function fcGrab1(P, times, W, H, sig){
@@ -4764,16 +4765,19 @@ async function fcRun(){
       const rows = tsEdlCheck(E, G, srcs, clips);
       /* mirrored and reversed footage: the golden edit's fingerprints flipped, and the source read the other way */
       const one = (e, g) => tsEdlCheck({ ...E, events: [e] }, g || G, srcs, clips)[0];
+      /* a shot as the double-check of flags reads it: source time = a + (t - r0) x sp, and whether it's mirrored */
+      const cfSide = (q, o = {}) => ({ ci: q.ci, a: q.s0, r0: q.r0, sp: q.speed, H: !!((q.flipH && !q.flipBad) || q.mirror), V: !!(q.flipV && !q.flipBad), ...o });
       const fx = [];                                                               /* every effect the file lists or the check finds */
       rows.forEach((r, i) => {
         const e = ev[i]; if (r.ci < 0) return;
         const good = q => q && q.status === "confirmed";
         if (e.flipH || e.flipV){ const q = one(e, fcMirror(G, e.flipH, e.flipV)); if (good(q) || q.status === "consistent"){ Object.assign(r, q, { idx: r.idx }); fx.push({ type: "flip", t0: r.r0, t1: r.r1, ok: true, row: r }); }
-          else if (good(r)){ r.flipBad = true; fx.push({ type: "flip", t0: r.r0, t1: r.r1, ok: false, row: r }); } else fx.push({ type: "flip", t0: r.r0, t1: r.r1, ok: null, row: r }); }
+          else if (good(r)){ r.flipBad = true; fx.push({ type: "flip", t0: r.r0, t1: r.r1, ok: false, row: r, cf: { k: "pair", t: [r.r0, r.r1], X: cfSide(r, { H: false, V: false }), F: cfSide(r, { H: !!e.flipH, V: !!e.flipV }), what: "fresh frames, the picture and its mirror image" } }); } else fx.push({ type: "flip", t0: r.r0, t1: r.r1, ok: null, row: r }); }
         if (e.rev){ let q = good(r) ? r : null;
           if (!q){ const a = one({ ...e, s0: e.altS0 }, (e.flipH || e.flipV) ? fcMirror(G, e.flipH, e.flipV) : null); if (good(a)){ Object.assign(r, a); q = a; } }
           if (q){ fx.push({ type: "rev", t0: r.r0, t1: r.r1, ok: true, row: r }); }
-          else { const lo = Math.min(e.s0, e.altS0), fw = one({ ...e, s0: lo, speed: -e.speed }); fx.push({ type: "rev", t0: r.r0, t1: r.r1, ok: good(fw) ? false : null, row: r }); } }
+          else { const lo = Math.min(e.s0, e.altS0), fw = one({ ...e, s0: lo, speed: -e.speed }), L = (r.r1 - r.r0) * Math.abs(e.speed);
+            fx.push({ type: "rev", t0: r.r0, t1: r.r1, ok: good(fw) ? false : null, row: r, cf: { k: "pair", t: [r.r0, r.r1], ends: true, X: cfSide(r, { a: lo, sp: Math.abs(e.speed) }), F: cfSide(r, { a: lo + L, sp: -Math.abs(e.speed) }), what: "frames near both ends of the shot" } }); } }
         if (!e.rev && !e.flipH && !e.flipV && r.status === "contradicted" && r.r1 - r.r0 >= 0.5){
           /* not in the file, but maybe in the edit: a mirror, or playing backwards */
           const m = one(e, fcMirror(G, true, false));
@@ -4853,7 +4857,8 @@ async function fcRun(){
         if (r.status === "too short to check" && trs.some(w => Math.min(r.r1, w.r1) - Math.max(r.r0, w.r0) > 0.5 * (r.r1 - r.r0))){ res.shots.still++; r.inTrans = true; return; }   /* almost all of it is inside a transition: checked with the transition */
         if (r.status === "too short to check" || r.status === "not checked"){ res.shots.unsure++; if (r.status === "too short to check") r.short = true; r.unsureWhy = r.status === "too short to check" ? "only " + (r.r1 - r.r0).toFixed(2) + " s long, too short to compare" : /camera timecode/.test(r.why || "") ? "its source times are beyond the clip's length and couldn't be matched as camera timecode" : (r.why || "couldn't be read"); return; }
         if (scaled){ res.shots.scaled++; r.inScaled = true; return; }                                 /* zoomed in the edit: frame-for-frame comparison doesn't apply; its cut points still do */
-        if (r.revFound){ res.shots.bad++; issue({ t: r.r0, type: "rev", sev: "high", label: "Reversed in the edit", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the golden edit plays " + stem(clips[r.ci].name) + " backwards there, but the " + kind + " plays it forwards." }); return; }
+        if (r.revFound){ res.shots.bad++; const L = (r.r1 - r.r0) * Math.abs(r.speed || 1);
+          issue({ cf: { k: "pair", t: [r.r0, r.r1], ends: true, X: cfSide(r, { a: r.s0 + L, sp: -Math.abs(r.speed || 1) }), F: cfSide(r), what: "frames near both ends of the shot" }, undo: [["shots", "bad", "unsure"]], t: r.r0, type: "rev", sev: "high", label: "Reversed in the edit", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the golden edit plays " + stem(clips[r.ci].name) + " backwards there, but the " + kind + " plays it forwards." }); return; }
         /* contradicted: where does this part of the golden edit really come from? */
         const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= r.r0 + 0.1 && G.times[k] <= r.r1 - 0.1) ks.push(k);
         const m = ks.length >= 3 ? tsMatchShot(G, ks.length > 20 ? ks.filter((_, q) => q % Math.ceil(ks.length / 20) === 0) : ks, srcs) : null;
@@ -4885,10 +4890,10 @@ async function fcRun(){
         /* where the project's music clearly is the soundtrack, the clip's own sound isn't there to compare */
         if (musicRes.some(m => m.found && m.score > 0.45 && Math.min(r.r1, m.off + m.dur) - Math.max(r.r0, m.off) > 0.25 * (r.r1 - r.r0))){ res.audio.na++; return; }
         if (noClipSound(r)){ res.audio.na++; return; }
-        const S = SB[r.ci], a = Math.ceil((r.r0 + 0.25) * 20), b = Math.floor((r.r1 - 0.25) * 20);
-        const corr = off => { const gv = [], sv = [];
+        const S = SB[r.ci], a0 = Math.ceil((r.r0 + 0.25) * 20), b0 = Math.floor((r.r1 - 0.25) * 20);
+        const corr = (off, a = a0, b = b0, minN = 16) => { const gv = [], sv = [];
           for (let f = a; f < b && f < GB.n; f++){ const s = Math.round((r.s0 + off + (f / 20 - r.r0) * r.speed) * 20); if (s < 0 || s >= S.n) continue; gv.push(GB.v[f * 7 + 6]); sv.push(S.v[s * 7 + 6]); }
-          if (gv.length < 16) return null; const mg = gv.reduce((x, y) => x + y, 0) / gv.length, ms = sv.reduce((x, y) => x + y, 0) / sv.length;
+          if (gv.length < minN) return null; const mg = gv.reduce((x, y) => x + y, 0) / gv.length, ms = sv.reduce((x, y) => x + y, 0) / sv.length;
           let n = 0, dg = 0, ds = 0; for (let i = 0; i < gv.length; i++){ const p = gv[i] - mg, q = sv[i] - ms; n += p * q; dg += p * p; ds += q * q; }
           /* a silent or near-constant stretch in the golden edit (the shot's sound muted) has nothing to compare */
           return dg > 6.25 * gv.length && ds > 1 && Math.max(...gv) > -55 ? n / Math.sqrt(dg * ds) : null; };
@@ -4898,7 +4903,10 @@ async function fcRun(){
         /* a short shot's loudness pattern can line up with some other moment by chance (a voiceover or music over it,
            say): flagged only on 1.8 s or more of sound with a clear, strong match */
         if (best && best.c >= 0.8 && best.c - c0 >= 0.35 && r.r1 - r.r0 >= 1.8){ res.audio.off++; r.audioOff = best.off;
-          issue({ t: r.r0, type: "audio", sev: "high", label: "Wrong moment (sound)", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the file says " + stem(clips[r.ci].name) + " from " + fcFmt(r.s0) + ", but what's heard in the golden edit there is in the clip " + Math.abs(best.off).toFixed(2) + " s " + (best.off > 0 ? "later" : "earlier") + ", from " + fcFmt(r.s0 + best.off) + "." });
+          /* the double-check: each half of the shot's sound on its own has to point to the same other moment */
+          const mid = Math.round((a0 + b0) / 2), half = (x, y) => { const h0 = corr(0, x, y, 10), hb = corr(best.off, x, y, 10); return h0 == null || hb == null ? null : hb >= 0.6 && hb - h0 >= 0.25; };
+          const undo = [["audio", "off", "na"]].concat(r.status === "consistent" ? [["shots", "bad", "still"]] : r.status === "confirmed" ? [["shots", "bad", "ok"]] : []);
+          issue({ cf: { k: "pre", v: [half(a0, mid), half(mid, b0)], what: "each half of the shot's sound" }, undo, t: r.r0, type: "audio", sev: "high", label: "Wrong moment (sound)", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the file says " + stem(clips[r.ci].name) + " from " + fcFmt(r.s0) + ", but what's heard in the golden edit there is in the clip " + Math.abs(best.off).toFixed(2) + " s " + (best.off > 0 ? "later" : "earlier") + ", from " + fcFmt(r.s0 + best.off) + "." });
           if (r.status === "consistent" || r.status === "confirmed"){ if (r.status === "consistent") res.shots.still--; else res.shots.ok--; res.shots.bad++; } }
         else res.audio.na++;
       });
@@ -4930,8 +4938,10 @@ async function fcRun(){
             if (fileRight){ res.cuts.exact++; continue; }
           }
         }
-        if (best){ res.cuts.off++; const fr = best.k;
-          issue({ t: B.r0, type: "cut", sev: "high", label: "Cut point off", text: "The file cuts to shot " + B.idx + " at " + fcG(B.r0) + ", but the golden edit cuts " + Math.abs(fr) + " frame" + (Math.abs(fr) === 1 ? "" : "s") + " " + (fr > 0 ? "later" : "earlier") + " (" + fcG(DT[j + fr]) + "), so shot " + (fr > 0 ? A.idx : B.idx) + " is " + (Math.abs(fr) / gfps).toFixed(2) + " s longer in the golden edit." }); }
+        if (best){ res.cuts.off++; const fr = best.k, tg = DT[j + fr];
+          /* double-check: golden frames between the two cut positions, read afresh, have to look like the shot the golden edit is on there */
+          const cf = A.ci >= 0 && B.ci >= 0 ? { k: "cut", t: [Math.min(B.r0, tg), Math.max(B.r0, tg)], tg, tf: B.r0, X: cfSide(fr > 0 ? A : B), F: cfSide(fr > 0 ? B : A), fps: gfps, what: "fresh frames at both cut positions" } : null;
+          issue({ cf, undo: [["cuts", "off", "exact"]], t: B.r0, type: "cut", sev: "high", label: "Cut point off", text: "The file cuts to shot " + B.idx + " at " + fcG(B.r0) + ", but the golden edit cuts " + Math.abs(fr) + " frame" + (Math.abs(fr) === 1 ? "" : "s") + " " + (fr > 0 ? "later" : "earlier") + " (" + fcG(DT[j + fr]) + "), so shot " + (fr > 0 ? A.idx : B.idx) + " is " + (Math.abs(fr) / gfps).toFixed(2) + " s longer in the golden edit." }); }
         else res.cuts.hidden++;                                                /* the two sides look alike (a static shot): fine as long as nothing says otherwise */
       }
       /* extra cuts: a clear cut in the golden edit where the file says the shot carries on */
@@ -4943,28 +4953,30 @@ async function fcRun(){
         if ((r.sc0 && Math.abs(r.sc0 - 100) >= 2) || r.kfT || Math.abs(r.speed) < 0.02 || r.status === "contradicted") continue;
         const S = srcs[r.ci], kb = tsNear(G.times, t - 0.15), ka = tsNear(G.times, t + 0.15);
         const at = gt => r.s0 + (gt - r.r0) * r.speed, eb = tsNearMin(G, kb, S, at(G.times[kb])), ea = tsNearMin(G, ka, S, at(G.times[ka]));
-        if (eb < 0.35 && ea > 0.5 && ea > 2 * eb) issue({ t, type: "extra", sev: "high", label: "Extra cut", text: "The golden edit cuts at " + fcG(t) + ", in the middle of shot " + r.idx + ", where the file says " + stem(clips[r.ci].name) + " carries on: the golden edit has an edit the file doesn't." });
+        if (eb < 0.35 && ea > 0.5 && ea > 2 * eb) issue({ cf: { k: "extra", t, S: cfSide(r), r1: r.r1, what: "the frames either side of it" }, t, type: "extra", sev: "high", label: "Extra cut", text: "The golden edit cuts at " + fcG(t) + ", in the middle of shot " + r.idx + ", where the file says " + stem(clips[r.ci].name) + " carries on: the golden edit has an edit the file doesn't." });
       }
       /* freeze frames */
       rows.filter(r => Math.abs(r.speed) < 0.02 && r.r1 - r.r0 > 0.2).forEach(r => {
         const a = fIdx(r.r0) + 2, b = fIdx(r.r1) - 2; let mx = 0; for (let j = a; j <= b; j++) mx = Math.max(mx, D[j] || 0);
-        if (mx > 2) issue({ t: r.r0, type: "freeze", sev: "high", label: "Not frozen", text: "The file says shot " + r.idx + " is a freeze frame, but the golden edit's picture moves there." });
+        if (mx > 2) issue({ cf: { k: "freeze", t: [r.r0, r.r1], what: "frames across the shot" }, t: r.r0, type: "freeze", sev: "high", label: "Not frozen", text: "The file says shot " + r.idx + " is a freeze frame, but the golden edit's picture moves there." });
       });
       /* speed: the golden edit's frames against the source played at the file's speed and at faster and slower speeds,
          pinned at the shot's middle. The file's speed has to fit clearly best; a clearly better other speed is flagged. */
       res.speed = { changed: 0, ok: 0, bad: 0, unsure: 0, list: [] };
-      const sndSpeed = (r, sp) => {
+      const sndSpeed = (r, sp, part = 0) => {
         if (!GB || !SB[r.ci] || r.r1 - r.r0 < 1.2 || noClipSound(r)) return { v: null };
         if (musicRes.some(m => m.found && m.score > 0.45 && Math.min(r.r1, m.off + m.dur) - Math.max(r.r0, m.off) > 0.25 * (r.r1 - r.r0))) return { v: null };
         const Sb = SB[r.ci], a = Math.ceil((r.r0 + 0.2) * 20), b = Math.floor((r.r1 - 0.2) * 20), mid = (r.r0 + r.r1) / 2, sm = r.s0 + (mid - r.r0) * r.speed, dir = r.speed < 0 ? -1 : 1;
-        const gv = []; for (let f = a; f < b && f < GB.n; f++) gv.push(GB.v[f * 7 + 6]);
-        if (gv.length < 20) return { v: null };
+        const hm = Math.round((a + b) / 2), fa = part === 2 ? hm : a, fb = part === 1 ? hm : b;
+        const gv = []; for (let f = fa; f < fb && f < GB.n; f++) gv.push(GB.v[f * 7 + 6]);
+        if (gv.length < (part ? 10 : 20)) return { v: null };
         const mg = gv.reduce((x, y) => x + y, 0) / gv.length, dg = gv.reduce((x, y) => x + (y - mg) ** 2, 0); if (dg < 6.25 * gv.length || Math.max(...gv) < -55) return { v: null };
-        const corr = (rate, off) => { const sv = []; for (let f = a; f < a + gv.length; f++){ const s = Math.round((sm + off + (f / 20 - mid) * rate * dir) * 20); if (s < 0 || s >= Sb.n) return null; sv.push(Sb.v[s * 7 + 6]); }
+        const corr = (rate, off) => { const sv = []; for (let f = fa; f < fa + gv.length; f++){ const s = Math.round((sm + off + (f / 20 - mid) * rate * dir) * 20); if (s < 0 || s >= Sb.n) return null; sv.push(Sb.v[s * 7 + 6]); }
           const ms = sv.reduce((x, y) => x + y, 0) / sv.length; let n = 0, ds = 0; for (let i = 0; i < gv.length; i++){ const q = sv[i] - ms; n += (gv[i] - mg) * q; ds += q * q; } return ds > 1 ? n / Math.sqrt(dg * ds) : null; };
         const best = rate => { let m = -1; for (let off = -0.15; off <= 0.151; off += 0.05){ const c = corr(rate, off); if (c != null && c > m) m = c; } return m; };
         const rates = [...new Set([sp, sp * 0.8, sp * 0.9, sp * 1.1, sp * 1.25, 1].map(x => +x.toFixed(3)))], cs = rates.map(best), cf = cs[0];
         let bi = 0; cs.forEach((c, i) => { if (c > cs[bi]) bi = i; }); const other = Math.max(...cs.slice(1));
+        if (part) return { v: bi && cs[bi] >= 0.6 && cs[bi] - cf >= 0.2 ? "bad" : "no" };
         if (cf >= 0.6 && cf >= other + 0.12) return { v: "ok", c: +cf.toFixed(2), other: +other.toFixed(2) };
         if (bi && cs[bi] >= 0.75 && cs[bi] - cf >= 0.3) return { v: "bad", rate: rates[bi], c: +cf.toFixed(2), other: +cs[bi].toFixed(2) };
         return { v: null, c: +cf.toFixed(2), other: +other.toFixed(2) };
@@ -4981,18 +4993,24 @@ async function fcRun(){
         /* the sound: what's said speeds up with the picture, so in a talking shot the loudness pattern at the file's speed has
            to line up clearly better than at other speeds, even when the picture barely moves */
         const snd = sndSpeed(r, sp); r.sndSpd = snd;
-        const sayBad = rate => { res.speed.bad++; const was = r.status; r.status = "contradicted";
+        const sayBad = (rate, how) => { res.speed.bad++; const was = r.status; r.status = "contradicted";
           if (was === "confirmed") res.shots.ok--; else if (was === "consistent") res.shots.still--; res.shots.bad++;
-          issue({ t: r.r0, type: "speed", sev: "high", label: "Wrong speed", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the golden edit plays " + stem(clips[r.ci].name) + " at about " + rate.toFixed(2).replace(/\.?0+$/, "") + "x there, but the " + kind + " says " + sp.toFixed(2).replace(/\.?0+$/, "") + "x." }); };
-        if (ks.length < 5){ if (snd.v === "ok"){ if (changed){ res.speed.ok++; r.speedOk = "sound"; } } else if (snd.v === "bad") sayBad(snd.rate); else if (changed) res.speed.unsure++; return; }
+          const undo = [["speed", "bad", "unsure"]].concat(was === "confirmed" ? [["shots", "bad", "ok"]] : was === "consistent" ? [["shots", "bad", "still"]] : []);
+          /* double-check: by the picture, fresh golden frames near both ends of the shot against the source at each speed (pinned
+             at the shot's middle); by the sound, each half of the shot on its own */
+          const mid = (r.r0 + r.r1) / 2, sm = r.s0 + (mid - r.r0) * r.speed, dir = r.speed < 0 ? -1 : 1;
+          const cf = how === "pic" ? { k: "pair", t: [r.r0 + 0.08, r.r1 - 0.08], ends: true, X: cfSide(r, { a: sm - (mid - r.r0) * rate * dir, sp: rate * dir, H: !!((r.flipH && !r.flipBad) || r.mirror) }), F: cfSide(r), what: "frames near both ends of the shot" }
+            : { k: "pre", v: [1, 2].map(p => { const q = sndSpeed(r, sp, p).v; return q == null ? null : q === "bad"; }), what: "each half of the shot's sound" };
+          issue({ cf, undo, t: r.r0, type: "speed", sev: "high", label: "Wrong speed", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the golden edit plays " + stem(clips[r.ci].name) + " at about " + rate.toFixed(2).replace(/\.?0+$/, "") + "x there, but the " + kind + " says " + sp.toFixed(2).replace(/\.?0+$/, "") + "x." }); };
+        if (ks.length < 5){ if (snd.v === "ok"){ if (changed){ res.speed.ok++; r.speedOk = "sound"; } } else if (snd.v === "bad") sayBad(snd.rate, "snd"); else if (changed) res.speed.unsure++; return; }
         if (ks.length > 14) ks = Array.from({ length: 14 }, (_, i) => ks[Math.floor((i + 0.5) * ks.length / 14)]);
         const mid = (r.r0 + r.r1) / 2, sm = r.s0 + (mid - r.r0) * r.speed, dir = r.speed < 0 ? -1 : 1;
         const KS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2], ds = KS.map(k => ks.reduce((a, q) => a + tsNearMin(Gx, q, S, sm + (G.times[q] - mid) * sp * k * dir), 0) / ks.length);
         let bi = 3; ds.forEach((d, i) => { if (d < ds[bi]) bi = i; });
         r.spd = ds.map(d => +d.toFixed(3));
         const picBad = bi !== 3 && ds[bi] < 0.7 * ds[3] && ds[bi] < 0.35 && ds[3] > 0.12, picOk = ds[3] < 0.75 * Math.min(ds[2], ds[4]);
-        if (picBad && snd.v !== "ok") sayBad(sp * KS[bi]);
-        else if (snd.v === "bad" && !picOk) sayBad(snd.rate);
+        if (picBad && snd.v !== "ok") sayBad(sp * KS[bi], "pic");
+        else if (snd.v === "bad" && !picOk) sayBad(snd.rate, "snd");
         else if (picOk || snd.v === "ok"){ if (changed){ res.speed.ok++; r.speedOk = picOk ? true : "sound"; } }
         else if (changed) res.speed.unsure++;
       });
@@ -5084,7 +5102,7 @@ async function fcRun(){
       } catch (e) { if (e.name === "AbortError") throw e; }
       if (t.seen === undefined){ t.seen = null; t.how = "its frames couldn't be read"; }
       const what = fcTrName(t);
-      if (t.seen === false) f.issues.push({ t: t.r0, type: "trans", sev: "high", label: "Transition not in the edit", text: "The " + f.kind + " has a " + what + " at " + fcGR(t.r0, t.r1) + ", but " + t.how + "." });
+      if (t.seen === false) f.issues.push({ cf: { k: "trans", tr: t, nm, what: "fresh frames at other points of the transition" }, ref: t, refKey: "seen", t: t.r0, type: "trans", sev: "high", label: "Transition not in the edit", text: "The " + f.kind + " has a " + what + " at " + fcGR(t.r0, t.r1) + ", but " + t.how + "." });
       else if (t.seen === null) f.notes.push("The " + what + " at " + fcGR(t.r0, t.r1) + " couldn't be confirmed in the golden edit: " + t.how + ".");
     }
     } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the transitions stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
@@ -5105,7 +5123,7 @@ async function fcRun(){
           const nm = x.gen.kind === "matte" ? (x.gen.black ? "black" : "a solid colour (" + x.gen.name + ")") : x.gen.kind === "still" ? "an image (" + x.gen.name + ")" : "a graphic (" + x.gen.name + ")";
           x.label = nm; x.st = [+mean.toFixed(0), +sd.toFixed(0)];
           if (x.gen.kind === "matte"){ const flat = sd < 14 && (!x.gen.black || mean < 30); x.ok = flat ? true : sd > 35 ? false : null;
-            if (x.ok === false) f.issues.push({ t: x.t0, type: "gen", sev: "high", label: "Generated shot not in the edit", text: sh + ": the " + f.kind + " shows " + nm + ", but the golden edit shows a picture there." });
+            if (x.ok === false) f.issues.push({ cf: { k: "gen", t: [x.t0, x.t1], black: !!x.gen.black, what: "fresh frames at other moments" }, ref: x, t: x.t0, type: "gen", sev: "high", label: "Generated shot not in the edit", text: sh + ": the " + f.kind + " shows " + nm + ", but the golden edit shows a picture there." });
             else if (x.ok === null) f.notes.push(sh + ": the " + f.kind + " shows " + nm + "; the golden edit is mostly but not entirely plain there."); }
           else f.notes.push(sh + ": the " + f.kind + " shows " + nm + ", which isn't among the clips, so it isn't compared.");
         }
@@ -5121,7 +5139,7 @@ async function fcRun(){
             if (g && s){ const z = fcZoomMatch(s, g); fr.push({ ok: Math.min(z.e, z.same) < 10, frac: fcDiffFrac(s, g, z) }); } }
           if (fr[0] && fr[0].ok){ const fin = fr[0].frac, fout = fr[1] ? fr[1].frac : 0.01; x.st = [+(fin * 100).toFixed(1), +(fout * 100).toFixed(1)];
             x.ok = fin > Math.max(0.012, 2 * fout + 0.006) ? true : fin < 0.004 ? false : null; }
-          x.later = () => { if (x.ok === false) f.issues.push({ t: x.t0, type: "title", sev: "high", label: x.type === "title" ? "Text not in the edit" : "Image not in the edit", text: "The " + f.kind + " has " + nm + " on screen at " + fcGR(x.t0, x.t1) + ", but the golden edit shows the shot with nothing on it there." });
+          x.later = () => { if (x.ok === false) f.issues.push({ cf: { k: "over", t: [x.t0, x.t1], u, what: "fresh frames at other moments" }, ref: x, t: x.t0, type: "title", sev: "high", label: x.type === "title" ? "Text not in the edit" : "Image not in the edit", text: "The " + f.kind + " has " + nm + " on screen at " + fcGR(x.t0, x.t1) + ", but the golden edit shows the shot with nothing on it there." });
             else if (x.ok === null) f.notes.push(fcGR(x.t0, x.t1) + ": " + nm + " on screen couldn't be confirmed in the golden edit" + (x.type === "title" ? " (the words themselves aren't read)" : "") + "."); };
           if (x.type !== "title") { x.later(); delete x.later; }
         }
@@ -5140,15 +5158,15 @@ async function fcRun(){
           }
           const okN = hits.filter(q => q.ncc > 0.75 || (q.ncc > 0.6 && q.ncc > q.med + 0.3)).length; x.st = hits.map(q => [+q.ncc.toFixed(2), +q.med.toFixed(2)]);
           x.ok = okN >= 1 ? true : hits.every(q => q.ncc < 0.55) ? false : null;
-          if (x.ok === false) f.issues.push({ t: x.t0, type: "pip", sev: "high", label: "Picture-in-picture not in the edit", text: "The " + f.kind + " has a " + x.label + " at " + fcGR(x.t0, x.t1) + ", but it isn't in the golden edit's frames there." });
+          if (x.ok === false) f.issues.push({ cf: { k: "pip", x, goldDims, what: "fresh frames at other moments" }, ref: x, t: x.t0, type: "pip", sev: "high", label: "Picture-in-picture not in the edit", text: "The " + f.kind + " has a " + x.label + " at " + fcGR(x.t0, x.t1) + ", but it isn't in the golden edit's frames there." });
           else if (x.ok === null) f.notes.push(fcGR(x.t0, x.t1) + ": the " + x.label + " couldn't be found clearly in the golden edit.");
         }
       } catch (e) { if (e.name === "AbortError") throw e; }
       if (x.type === "flip"){ x.label = "mirrored"; if (x.ok === true) f.notes.push(sh + " is mirrored in the edit" + (x.found ? (f.kind === "EDL" ? " (EDLs don't record flips)" : " (the XML doesn't record that flip)") : ", as the " + f.kind + " says") + ".");
-        else if (x.ok === false) f.issues.push({ t: x.t0, type: "flip", sev: "high", label: "Not mirrored", text: sh + ": the " + f.kind + " flips this shot, but the golden edit shows it the normal way round." });
+        else if (x.ok === false) f.issues.push({ cf: x.cf, ref: x, t: x.t0, type: "flip", sev: "high", label: "Not mirrored", text: sh + ": the " + f.kind + " flips this shot, but the golden edit shows it the normal way round." });
         else f.notes.push(sh + ": the " + f.kind + " flips this shot; the golden edit couldn't confirm it."); }
       if (x.type === "rev"){ x.label = "reversed"; if (x.ok === true) f.notes.push(sh + " plays backwards, as the " + f.kind + " says.");
-        else if (x.ok === false && !x.found) f.issues.push({ t: x.t0, type: "rev", sev: "high", label: "Not reversed", text: sh + ": the " + f.kind + " plays this shot backwards, but the golden edit plays it forwards." });
+        else if (x.ok === false && !x.found) f.issues.push({ cf: x.cf, ref: x, t: x.t0, type: "rev", sev: "high", label: "Not reversed", text: sh + ": the " + f.kind + " plays this shot backwards, but the golden edit plays it forwards." });
         else if (x.ok === null) f.notes.push(sh + ": the " + f.kind + " plays this shot backwards; the golden edit couldn't confirm the direction."); }
       if (x.type === "moved"){
         /* a reframe: the shot is positioned (and usually zoomed) once for its whole length, not a move during the shot */
@@ -5262,7 +5280,7 @@ async function fcRun(){
           const q = cand ? fcZoomNear(sf[i], gf[i], cand[i]) : null; if (q){ meas.push(q.s); continue; }
           const z = fcZoomMatch(sf[i], gf[i]); meas.push(Math.min(z.e, z.same) >= 8 ? null : fcZoomMeasure(sf[i], gf[i]).s);
           await fcYield(); }
-        const it = { idx: r.idx, t0: r.r0, t1: r.r1, ts, meas, slow: !!(r.kfT && ts.length === 2), file: pr ? ts.map(t => prAt(r, t).total) : xmlZ(r) ? ts.map(scAt) : null, moved: moved(r),
+        const it = { row: r, idx: r.idx, t0: r.r0, t1: r.r1, ts, meas, slow: !!(r.kfT && ts.length === 2), file: pr ? ts.map(t => prAt(r, t).total) : xmlZ(r) ? ts.map(scAt) : null, moved: moved(r),
           src: pr ? "the Premiere project" : "the XML", parts: pr ? [...new Set(ts.flatMap(t => prAt(r, t).parts))] : null };
         const mfx = (f.fx || []).find(x => x.type === "moved" && x.idx === r.idx);
         if (meas.some(x => x == null)){ it.ok = null; if (!it.moved || it.file) f.zoom.list.push(it); else if (mfx) f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is " + mfx.label + " in the XML, and the golden frames couldn't be lined up with the source to confirm it."); continue; }
@@ -5275,7 +5293,7 @@ async function fcRun(){
           const bases = (f.fmt === "fcpxml" ? [fit / fill, 1 / fill] : [1 / fill, fit / fill]).concat([1]);
           const fits = b => it.file.every((s, i) => { const ex = Math.max(1, s / 100 * b), m = meas[i]; return Math.abs(Math.log(m / ex)) < Math.log(1.08); });
           const b = bases.find(fits);
-          it.exp = it.file.map(s => +Math.max(1, s / 100 * (b || bases[0])).toFixed(2));
+          it.exp = it.file.map(s => +Math.max(1, s / 100 * (b || bases[0])).toFixed(2)); it.expAll = bases.map(q => it.file.map(s => Math.max(1, s / 100 * q)));
           it.ok = !!b;
           /* zoomed further than the file says, at every point: usually another zoom effect stacked on top (a Transform or
              crop the XML doesn't carry), so it's noted rather than flagged. Less zoom than the file says can't be explained that way. */
@@ -5313,7 +5331,7 @@ async function fcRun(){
           const g = { txt, idx0: it.idx, idx1: it.idx, t0: it.t0, t1: it.t1, at: f.notes.length, render(){ const one = this.idx0 === this.idx1;
             return (one ? "Shot " + this.idx0 : "Shots " + this.idx0 + "-" + this.idx1) + " (" + fcGR(this.t0, this.t1) + ") " + (one ? "is" : "are") + this.txt + (this.txt.endsWith("leaves ") ? (one ? "this zoom out" : "these zooms out") : "") + "."; } };
           f._zg = g; f.notes.push(g.render()); return; }
-        else f.issues.push({ t: it.t0, type: "zoom", sev: "high", label: "Zoom doesn't match", text: sh(it) + ": " + it.src + " has it " + desc(it.exp) + " (" + pc(it) + "), but the golden edit shows it " + desc(m) + "." });
+        else f.issues.push({ cf: { k: "zoom", it, what: "fresh frames at other moments" }, ref: it, t: it.t0, type: "zoom", sev: "high", label: "Zoom doesn't match", text: sh(it) + ": " + it.src + " has it " + desc(it.exp) + " (" + pc(it) + "), but the golden edit shows it " + desc(m) + "." });
       });
       delete f._zg;
       /* a shot with a zoom note doesn't also need its plain "is the right footage" note */
@@ -5364,8 +5382,8 @@ async function fcRun(){
       if (it.x && !it.text && (q.verdict === "shown" || q.verdict === "different")){ target.ok = true; it.x.label = "text \u201c" + q.seen_text + "\u201d"; delete it.x.later;
         const f = files.find(F => (F.fx || []).includes(it.x)); f.notes.push(fcGR(it.t0, it.t1) + ": text is on screen, reading \u201c" + q.seen_text + "\u201d (the " + f.kind + " doesn't include the words)."); return; }
       if (it.x){ const f = files.find(F => (F.fx || []).includes(it.x)); delete it.x.later;
-        if (q.verdict === "different") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text doesn't match", text: "The " + f.kind + " has text \u201c" + it.text + "\u201d on screen at " + fcGR(it.t0, it.t1) + ", but the golden edit shows \u201c" + q.seen_text + "\u201d there." });
-        if (q.verdict === "missing") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text not in the edit", text: "The " + f.kind + " has text \u201c" + it.text + "\u201d on screen at " + fcGR(it.t0, it.t1) + ", but there's no text on screen in the golden edit there." }); }
+        if (q.verdict === "different") f.issues.push({ cf: { k: "claudeText", it }, ref: it.x, t: it.t0, type: "title", sev: "high", label: "Text doesn't match", text: "The " + f.kind + " has text \u201c" + it.text + "\u201d on screen at " + fcGR(it.t0, it.t1) + ", but the golden edit shows \u201c" + q.seen_text + "\u201d there." });
+        if (q.verdict === "missing") f.issues.push({ cf: { k: "claudeText", it }, ref: it.x, t: it.t0, type: "title", sev: "high", label: "Text not in the edit", text: "The " + f.kind + " has text \u201c" + it.text + "\u201d on screen at " + fcGR(it.t0, it.t1) + ", but there's no text on screen in the golden edit there." }); }
     });
     files.forEach(f => (f.fx || []).forEach(x => { if (x.later){ x.later(); delete x.later; } }));
     if (doubt.length){
@@ -5410,11 +5428,144 @@ async function fcRun(){
       const where = stem(clips[r.ci].name) + " " + fcFmt(r.s0) + "-" + fcFmt(r.s1);
       if (cv === "match"){ f.shots.ok++; f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") measured as different, but its frames look the same as the file's source (" + c.reason + ")."); return; }
       if (cv === "mismatch" || (r.alt && cv !== "match")){ f.shots.bad++;
-        f.issues.push({ t: r.r0, type: "shot", sev: "high", label: r.found.includes("moment or speed") ? "Wrong moment or speed" : r.found.includes("speed") ? "Wrong speed" : r.found.includes(", not " + stem(clips[r.ci].name)) ? "Wrong clip" : "Wrong moment",
+        f.issues.push({ cf: { k: "claudeShot", r, f, alt: !cv && r.alt && r.m ? { ci: r.m.ci, a: r.start, r0: r.r0, sp: r.m.r } : null }, undo: [["shots", "bad", "unsure"]], t: r.r0, type: "shot", sev: "high", label: r.found.includes("moment or speed") ? "Wrong moment or speed" : r.found.includes("speed") ? "Wrong speed" : r.found.includes(", not " + stem(clips[r.ci].name)) ? "Wrong clip" : "Wrong moment",
           text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the file says " + where + ", but " + r.found + "." + (c ? " Claude: " + c.reason : "") }); return; }
       f.shots.unsure++;
       f.notes.push("Shot " + r.idx + " (" + fcG(r.r0) + ") couldn't be confirmed against " + where + (c ? " (Claude: " + c.reason + ")" : "") + ".");
     });
+    /* double-check every flag before it's reported: the same test again on fresh evidence (a newly opened video, other
+       moments of the shot, clear of transitions and dark frames). A flag is reported only when at least 2 of 3 looks
+       agree (the first look and up to two more); one that isn't confirmed moves to the notes, so a subtle real problem
+       still shows. Flags Claude raised get a second Claude look at other frames. */
+    try {
+      const cfl = []; files.forEach(f => f.issues.forEach(iss => { if (iss.sev === "high" && iss.cf) cfl.push({ f, iss, v: [] }); }));
+      const lerp = (t, q) => t[0] + (t[1] - t[0]) * q;
+      const dark = c => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let s = 0, n = 0; for (let k = 0; k < d.length; k += 32){ s += 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2]; n++; } return s / n < 16; };
+      const g1 = async (url, t, look, W = FW, H = FH) => (await fcGrab(url, [t], W, H, sig, "cf" + look))[0];
+      const srcT = (S, t) => S.a + (t - S.r0) * S.sp, okT = (S, t) => { const x = srcT(S, t); return x > 0.03 && x < (srcDur[S.ci] || 1e9) - 0.03; };
+      const sgrab = async (S, t, look) => { const c = await g1(clips[S.ci].url, srcT(S, t), look); return c && (S.H || S.V) ? fcFlip(c, S.H, S.V) : c; };
+      const gGood = async (t, look) => { const g = await g1(v.gold.url, t, look); return g && !dark(g) ? g : null; };
+      const LOOK = {
+        /* the golden frames against two readings of the source: the one the flag says (X) has to fit clearly better than the file's (F) */
+        pair: async (cf, look, f) => {
+          let t0 = cf.t[0], t1 = cf.t[1]; if (cf.fps){ t0 += 0.35 / cf.fps; t1 -= 0.35 / cf.fps; if (t1 < t0) t0 = t1 = (cf.t[0] + cf.t[1]) / 2; }
+          const fr = cf.ends ? (look === 1 ? [0.1, 0.9] : [0.18, 0.82]) : cf.fps ? (look === 1 ? [0.5] : [0.25, 0.75]) : (look === 1 ? [0.3, 0.7] : [0.15, 0.5, 0.85]);
+          let ts = fr.map(q => lerp([t0, t1], q)); if (!cf.fps) ts = fcClear(ts, { r0: cf.t[0], r1: cf.t[1] }, f.trans);
+          let eX = 0, eF = 0, n = 0;
+          for (const t of ts){ if (!okT(cf.X, t) || !okT(cf.F, t)) continue; const g = await gGood(t, look); if (!g) continue;
+            const x = await sgrab(cf.X, t, look), y = await sgrab(cf.F, t, look); if (!x || !y) continue;
+            eX += fcZoomMatch(x, g).strict; eF += fcZoomMatch(y, g).strict; n++; await fcYield(); }
+          return n ? (cf.k === "cut" ? (eX < 0.8 * eF ? true : eX < eF ? null : false) : eX < 0.8 * eF) : null; },
+        /* a cut point off: across the golden edit's cut the picture jumps, across the file's it doesn't, and the frames in
+           between don't look more like the shot the file says (footage that carries on, as in a jump cut, differs only a little) */
+        cut: async (cf, look, f) => { const h = (look === 1 ? 0.5 : 1.5) / cf.fps, d = async t => { const a = await g1(v.gold.url, t - h, look), b = await g1(v.gold.url, t + h, look); if (!a || !b) return null; const W = 64, H = Math.max(16, Math.round(64 * a.height / a.width)), A = tsGray(a, 0, a.width, a.height, W, H), B = tsGray(b, 0, b.width, b.height, W, H); let x = 0; for (let i = 0; i < A.length; i++) x += Math.abs(A[i] - B[i]); return x / A.length; };
+          const dG = await d(cf.tg), dF = await d(cf.tf); if (dG == null || dF == null) return null;
+          const p = await LOOK.pair(cf, look, f);
+          return dG > 2 * dF + 1 && dG > 2.5 && p !== false ? true : p === true; },
+        /* an extra cut: the source fits just before it and clearly doesn't just after */
+        extra: async (cf, look) => { const d = look === 1 ? 0.22 : 0.3, tb = cf.t - d, ta = Math.min(cf.r1 - 0.04, cf.t + d); if (ta <= cf.t + 0.05 || !okT(cf.S, tb) || !okT(cf.S, ta)) return null;
+          const gb = await gGood(tb, look), ga = await gGood(ta, look), sb = await sgrab(cf.S, tb, look), sa = await sgrab(cf.S, ta, look); if (!gb || !ga || !sb || !sa) return null;
+          const eb = fcZoomMatch(sb, gb).strict, ea = fcZoomMatch(sa, ga).strict; return ea > 2 * eb && ea > 10; },
+        /* not frozen: two moments of the shot clearly differ */
+        freeze: async (cf, look) => { const fr = look === 1 ? [0.3, 0.7] : [0.15, 0.85], a = await g1(v.gold.url, lerp(cf.t, fr[0]), look), b = await g1(v.gold.url, lerp(cf.t, fr[1]), look);
+          return a && b ? fcZoomMatch(a, b).same >= 8 : null; },
+        /* a plain colour the file names: the golden edit clearly shows a picture at other moments too */
+        gen: async (cf, look) => { const fr = look === 1 ? [0.3, 0.7] : [0.15, 0.85], out = [];
+          for (const q of fr){ const g = await g1(v.gold.url, lerp(cf.t, q), look); if (!g) continue; const d = g.getContext("2d").getImageData(0, 0, g.width, g.height).data;
+            let m = 0, s2 = 0, n = 0; for (let i = 0; i < d.length; i += 16){ const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; m += l; s2 += l * l; n++; } m /= n; out.push(Math.sqrt(Math.max(0, s2 / n - m * m))); }
+          return out.length ? out.every(x => x > 35) : null; },
+        /* text or an image on top: still nothing on the shot at other moments */
+        over: async (cf, look) => { const u = cf.u, fr = look === 1 ? [0.3, 0.7] : [0.2, 0.8], out = [];
+          for (const q of fr){ const t = lerp(cf.t, q), S = { ci: u.ci, a: u.s0, r0: u.r0, sp: u.speed, H: u.flip }; if (!okT(S, t)) continue;
+            const g = await gGood(t, look), s0 = g && await sgrab(S, t, look); if (!g || !s0) continue; const z = fcZoomMatch(s0, g); if (Math.min(z.e, z.same) >= 10) continue;
+            const fin = fcDiffFrac(s0, g, z); out.push(fin < 0.004 ? true : fin > 0.012 ? false : null); }
+          return out.includes(false) ? false : out.includes(true) ? true : null; },
+        /* picture-in-picture: still not found at other moments */
+        pip: async (cf, look) => { const x = cf.x, gd = cf.goldDims; if (!gd) return null; const fr = look === 1 ? [0.5] : [0.15, 0.85], hits = [];
+          for (const q of fr){ const t = lerp([x.t0, x.t1], q);
+            const g = (await fcGrabFull(v.gold.url, t, sig, 240)).c, p = await fcGrabFull(clips[x.oci].url, x.o.s0 + (t - x.o.r0) * (x.o.reversed ? -x.o.speed : x.o.speed), sig, 160);
+            const fit = Math.min(1, (gd[1] * p.vw / p.vh) / gd[0]), nat = p.vw / gd[0], sc = x.o.scale / 100;
+            hits.push(fcFindIn(g, p.c, [...new Set([fit, nat].flatMap(b => [0.9, 1, 1.1].map(k => +(b * sc * k).toFixed(3))))].filter(q => q > 0.08 && q <= 1), !!x.o.flipH)); }
+          return hits.some(q => q.ncc > 0.75 || (q.ncc > 0.6 && q.ncc > q.med + 0.3)) ? false : hits.every(q => q.ncc < 0.55) ? true : null; },
+        /* a transition: the golden frames at other points of it still show no mix */
+        trans: async (cf, look) => { const t = cf.tr, d = look === 1 ? 0.08 : 0.12, m = lerp([t.r0, t.r1], look === 1 ? 0.4 : 0.6);
+          const g = await fcGrab(v.gold.url, [Math.max(0.02, t.r0 - d), m, Math.min(gdur - 0.03, t.r1 + d)], FW, FH, sig, "cf" + look); if (!g.every(Boolean)) return null;
+          return !fcBlend(g[0], g[1], g[2], cf.nm).seen; },
+        /* a zoom: measured again at other moments, it still fits none of the readings of the file's scale */
+        zoom: async (cf, look, f) => { const it = cf.it, r = it.row, all = it.expAll || [it.exp]; if (!r || !it.exp) return null;
+          const steady = !it.slow && Math.abs(Math.log(it.exp[it.exp.length - 1] / it.exp[0])) < 0.01;
+          let ts = steady ? (look === 1 ? [0.35, 0.65] : [0.22, 0.78]).map(q => lerp([r.r0 + 0.08, r.r1 - 0.08], q)) : it.ts.map(t => Math.min(r.r1 - 0.06, Math.max(r.r0 + 0.06, t + (look === 1 ? 0.08 : -0.08))));
+          ts = fcClear(ts, r, f.trans); const S = { ci: r.ci, a: r.s0, r0: r.r0, sp: r.speed }, ms = [];
+          for (const [i, t] of ts.entries()){ if (!okT(S, t)) { ms.push(null); continue; } const g = await gGood(t, look), s0 = g && fcFl(r, [await sgrab(S, t, look)])[0]; if (!g || !s0){ ms.push(null); continue; }
+            const k = steady ? 0 : Math.min(i, it.exp.length - 1), q = fcZoomNear(s0, g, all.map(e => e[k])); if (q){ ms.push({ m: q.s, k }); continue; }
+            const z = fcZoomMatch(s0, g); ms.push(Math.min(z.e, z.same) >= 8 ? null : { m: fcZoomMeasure(s0, g).s, k }); await fcYield(); }
+          const got = ms.filter(Boolean); if (!got.length) return null;
+          const fitsAny = all.some(e => got.every(x => Math.abs(Math.log(x.m / e[x.k])) < Math.log(1.08)));
+          const more = got.every(x => x.m > it.exp[x.k] * 1.08);
+          return !fitsAny && !more; }
+      };
+      let cfI = 0; const local = cfl.filter(c => LOOK[c.iss.cf.k]);
+      for (const c of local){ stepP("Double-checking flags", cfI++, local.length);
+        for (const look of [1, 2]){ let x = null; try { x = await LOOK[c.iss.cf.k](c.iss.cf, look, c.f); } catch (e) { if (e.name === "AbortError") throw e; }
+          c.v.push(x); if (x === true) break; } }
+      cfl.filter(c => c.iss.cf.k === "pre").forEach(c => { c.v = c.iss.cf.v.slice(); });
+      /* Claude: a second (and if needed third) look at other frames */
+      const ask = async body => { const res = await fetch("/api/verify", { method: "POST", signal: sig, headers: { "content-type": "application/json", "x-check-password": tcPass }, body: JSON.stringify(body) });
+        if (!res.ok) throw new Error("HTTP " + res.status); const data = await res.json().catch(() => ({})); const by = {}; ((data.report || {}).items || []).forEach(q => { by[q.id] = q; }); return by; };
+      const TW = aspect >= 1 ? 480 : Math.round(480 * aspect), TH = aspect >= 1 ? Math.round(480 / aspect) : 480;
+      for (const look of [1, 2]){
+        const ct = cfl.filter(c => c.iss.cf.k === "claudeText" && !c.v.includes(true));
+        if (ct.length && tcPass){ prog("Double-checking " + ct.length + " text flag" + (ct.length === 1 ? "" : "s") + " with Claude");
+          try { const frames = [];
+            for (const c of ct){ const it = c.iss.cf.it, L = it.t1 - it.t0; let pick = null;
+              for (const q of look === 1 ? [0.4, 0.6, 0.25, 0.75] : [0.65, 0.35, 0.8, 0.2]){ const g = await g1(v.gold.url, it.t0 + L * q, look, TW, TH); if (!g) continue; if (!pick) pick = g; if (!dark(g)){ pick = g; break; } }
+              frames.push(pick); }
+            const per = aspect >= 1 ? 2 : 4, rowsPer = aspect >= 1 ? 4 : 3, sheets = [];
+            for (let p0 = 0; p0 < frames.length; p0 += per * rowsPer){ const part = frames.slice(p0, p0 + per * rowsPer), cv = document.createElement("canvas"); cv.width = per * (TW + 8) + 8; cv.height = Math.ceil(part.length / per) * (TH + 30) + 8;
+              const g = cv.getContext("2d"); g.fillStyle = "#111"; g.fillRect(0, 0, cv.width, cv.height); g.font = "bold 18px sans-serif";
+              part.forEach((fr, k) => { const x0 = 8 + (k % per) * (TW + 8), y0 = 8 + Math.floor(k / per) * (TH + 30); g.fillStyle = "#ffd60a"; g.fillText("#" + (p0 + k + 1), x0, y0 + 18); if (fr) g.drawImage(fr, x0, y0 + 24); });
+              sheets.push(cv.toDataURL("image/jpeg", 0.88).split(",")[1]); }
+            const by = await ask({ mode: "text", duration: gdur, sheets: sheets.slice(0, 6), items: ct.map((c, i) => { const it = c.iss.cf.it; return { id: i + 1, t0: it.t0, t1: it.t1, text: it.text, from: it.from === "captions" ? "captions file" : it.from }; }) });
+            ct.forEach((c, i) => { const q = by[i + 1], vd = q && q.verdict; c.v.push(vd === "different" || vd === "missing" ? true : vd === "shown" ? false : null); });
+          } catch (e) { if (e.name === "AbortError") throw e; ct.forEach(c => c.v.push(null)); } }
+        const cs = cfl.filter(c => c.iss.cf.k === "claudeShot" && !c.v.includes(true));
+        for (const c of cs.filter(c => c.iss.cf.alt)){ /* no Claude verdict the first time: the frames against the moment they were found at */
+          const r = c.iss.cf.r; let x = null; try { x = await LOOK.pair({ t: [r.r0, r.r1], X: c.iss.cf.alt, F: { ci: r.ci, a: r.s0, r0: r.r0, sp: r.speed, H: !!((r.flipH && !r.flipBad) || r.mirror), V: !!(r.flipV && !r.flipBad) } }, look, c.f); } catch (e) { if (e.name === "AbortError") throw e; }
+          c.v.push(x); }
+        const cc = cs.filter(c => !c.iss.cf.alt).slice(0, 12);
+        if (cc.length && tcPass){ prog("Double-checking " + cc.length + " shot flag" + (cc.length === 1 ? "" : "s") + " with Claude");
+          try { const rowsImg = [];
+            for (const [q, c] of cc.entries()){ const r = c.iss.cf.r, ts = fcClear((look === 1 ? [0.25, 0.45, 0.7] : [0.18, 0.55, 0.82]).map(x => lerp([r.r0, r.r1], x)), r, c.f.trans);
+              const gf = [], sf = []; for (const t of ts){ gf.push(await g1(v.gold.url, t, look)); sf.push(fcFl(r, [await g1(clips[r.ci].url, r.s0 + (t - r.r0) * r.speed, look)])[0]); }
+              rowsImg.push({ id: q + 1, gf, sf }); }
+            const sheets = [];
+            for (let p = 0; p < rowsImg.length; p += 3){
+              const part = rowsImg.slice(p, p + 3), all = part.flatMap(x => x.gf.concat(x.sf)).filter(Boolean), fw = Math.max(...all.map(c => c.width)), fh = Math.max(...all.map(c => c.height));
+              const cv = document.createElement("canvas"); cv.width = 70 + 6 * (fw + 6) + 24; cv.height = part.length * (fh + 34) + 8; const g = cv.getContext("2d");
+              g.fillStyle = "#111"; g.fillRect(0, 0, cv.width, cv.height); g.font = "bold 15px sans-serif";
+              part.forEach((x, q) => { const y = 8 + q * (fh + 34);
+                g.fillStyle = "#ffd60a"; g.fillText("#" + x.id, 10, y + 20); g.fillStyle = "#9cf"; g.fillText("GOLDEN", 70, y + 16); g.fillText("FILE SAYS", 70 + 3 * (fw + 6) + 24, y + 16);
+                const tag = (fr, x0, lab, col) => { if (!fr) return; g.drawImage(fr, x0, y + 22); g.strokeStyle = col; g.lineWidth = 3; g.strokeRect(x0 + 1.5, y + 23.5, fr.width - 3, fr.height - 3);
+                  g.fillStyle = "rgba(0,0,0,.75)"; g.fillRect(x0 + 3, y + 25, 34, 20); g.fillStyle = col; g.font = "bold 14px sans-serif"; g.fillText(lab, x0 + 7, y + 40); g.font = "bold 15px sans-serif"; };
+                x.gf.forEach((fr, k) => tag(fr, 70 + k * (fw + 6), "G" + (k + 1), "#5be37a")); x.sf.forEach((fr, k) => tag(fr, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), "F" + (k + 1), "#ffa23a")); });
+              sheets.push(cv.toDataURL("image/jpeg", 0.85).split(",")[1]); }
+            const by = await ask({ duration: gdur, sheets, items: cc.map((c, q) => { const r = c.iss.cf.r; return { id: q + 1, kind: c.f.kind, t0: r.r0, t1: r.r1, clip: stem(clips[r.ci].name), s0: r.s0, s1: r.s1, speed: r.speed, found: fcPlain(r.found) }; }) });
+            cc.forEach((c, q) => { const x = by[q + 1], vd = x && x.verdict; c.v.push(vd === "mismatch" ? true : vd === "match" ? false : null); });
+          } catch (e) { if (e.name === "AbortError") throw e; cc.forEach(c => c.v.push(null)); } }
+      }
+      /* the outcome: 2 of 3 looks agree it's a problem -> reported; otherwise a note */
+      let dropped = 0;
+      cfl.forEach(c => { const { f, iss } = c, yes = 1 + c.v.filter(x => x === true).length, what = iss.cf.what || "fresh frames at other moments";
+        if (yes >= 2){ iss.text += " (Confirmed on a second look with " + (iss.cf.k.startsWith("claude") ? "Claude reading other frames" : what) + ".)"; return; }
+        if (!c.v.some(x => x === false)){ iss.text += " (This couldn't be double-checked.)"; return; }
+        dropped++; f.issues.splice(f.issues.indexOf(iss), 1);
+        (iss.undo || []).forEach(([k, from, to]) => { if (f[k] && f[k][from] > 0){ f[k][from]--; f[k][to] = (f[k][to] || 0) + 1; } });
+        if (iss.ref) iss.ref[iss.refKey || "ok"] = null;
+        f.notes.push("Flagged on the first look but not confirmed when re-checked with " + (iss.cf.k.startsWith("claude") ? "Claude reading other frames" : what) + ": " + iss.label.toLowerCase() + ". " + iss.text); });
+      if (dropped) warn.push(dropped + " flag" + (dropped === 1 ? "" : "s") + " from the first look didn't hold up when re-checked with fresh frames, so " + (dropped === 1 ? "it's" : "they're") + " listed in the notes instead");
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("double-checking the flags stopped partway (" + (e.message || e) + "), so some flags weren't re-checked"); }
+    files.forEach(f => { f.issues.forEach(iss => { delete iss.cf; delete iss.ref; delete iss.refKey; delete iss.undo; }); (f.fx || []).forEach(x => { delete x.cf; }); ((f.zoom || {}).list || []).forEach(it => { delete it.row; }); });
+    [...fcPool.keys()].filter(k => /#cf\d$/.test(k)).forEach(k => { const p = fcPool.get(k); try { p.v.removeAttribute("src"); p.v.load(); } catch (_) {} fcPool.delete(k); });
     /* verdict per file */
     files.forEach(f => {
       f.issues.sort((a, b) => a.t - b.t);
@@ -5463,7 +5614,7 @@ function fcProjCard(J, li){
 const FC_OK_NOTE = /is the right footage\.$|checked together, and they're consistent|but its frames look the same as the file's source|matching an effect the Resolve project has|text is on screen, reading|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
 function fcNotesHtml(notes){
   notes = [...new Set(notes)];                                                  /* the same note from two steps is shown once */
-  const ok = notes.filter(n => FC_OK_NOTE.test(fcPlain(n))), look = notes.filter(n => !ok.includes(n)), li = n => "<li>" + fcLinks(esc(n)) + "</li>";
+  const ok = notes.filter(n => FC_OK_NOTE.test(fcPlain(n)) && !/^Flagged on the first look/.test(n)), look = notes.filter(n => !ok.includes(n)), li = n => "<li>" + fcLinks(esc(n)) + "</li>";
   return (look.length ? '<details class="csmeta"><summary>Notes (' + look.length + ")</summary><ul>" + look.map(li).join("") + "</ul></details>" : "")
     + (ok.length ? '<details class="csmeta"><summary>Confirmed (' + ok.length + ")</summary><ul>" + ok.map(li).join("") + "</ul></details>" : "");
 }
