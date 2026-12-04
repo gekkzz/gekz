@@ -5107,17 +5107,22 @@ async function fcRun(){
       return res;
     };
     if (xmlText){ const RV = pjRv(P, gdur), x = tsParseXML(xmlText, RV && RV.hidden, gdur); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
-    if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps), e.transitions)); else warn.push("the EDL had no edits the app could read"); }
+    let edlAudioOnly = null;
+    if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps), e.transitions));
+      else { /* an EDL with only audio edits: exported with the video track switched off, so there's nothing to check the shots against */
+        const tr = [...new Set((String(edlText).match(/^\d{3,6}\s+\S+\s+(A\d*|AA|NONE)\s+[CDW]/gm) || []).map(l => l.split(/\s+/)[2]))];
+        if (tr.length) edlAudioOnly = { n: (String(edlText).match(/^\d{3,6}\s+\S+\s+(A\d*|AA|NONE)\s+[CDW]/gm) || []).length, tracks: tr.sort((a, b) => (parseInt(a.slice(1)) || 1) - (parseInt(b.slice(1)) || 1)) };
+        else warn.push("the EDL had no edits the app could read"); } }
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
     files.forEach(f => { delete f.doubt; });
     if (bars) warn.push("the golden edit has black bars " + (bars.side ? "at the sides" : "above and below") + " (a " + (bars.aspect < 1 ? "tall" : "wide") + " video placed in a " + (bars.aspect < 1 ? "wide" : "tall") + " frame), so only the picture inside them was compared");
-    return { files, warn, gdur, aspect, srcDur: srcs.map(s => s ? s.dur : 0), musicRes };
+    return { files, warn, gdur, aspect, srcDur: srcs.map(s => s ? s.dur : 0), musicRes, edlAudioOnly };
     };
     let M;
     if (fcCache && fcCache.key === key) M = structuredClone(fcCache.M);
     else { M = await measureAll(); fcCache = { key, M: structuredClone(M) }; }
-    const { files, warn, gdur, aspect, srcDur = [], musicRes = [] } = M;
+    const { files, warn, gdur, aspect, srcDur = [], musicRes = [], edlAudioOnly = null } = M;
     const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
     /* "Checking zooms 5 of 27 (15%)" */
     const stepP = (label, i, n) => prog(label + " " + Math.min(n, i + 1) + " of " + n + " (" + Math.round(i / Math.max(1, n) * 100) + "%)");
@@ -5684,7 +5689,7 @@ async function fcRun(){
       music: P.music.map(m => m.name), project: P.project, notes: P.notes, videos: P.videos.length, other: P.other, caps, musicRes,
       usedEdl: !!(P.edl && !task.edlUpload && !sc(task.n, "edl").trim()), usedXml: !!(P.xml && !task.xmlUpload && !sc(task.n, "xml").trim()) } : pjErr ? { err: pjErr } : null;
     if (textMeta) warn.push("Claude read the on-screen text (\u2248 $" + (textMeta.cost_usd || 0).toFixed(3) + ")");
-    task.fcRes = { at: Date.now(), files, warn, proj, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
+    task.fcRes = { at: Date.now(), files, warn, proj, edlAudioOnly, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
     if (mine()){ fcRender(); fcStat("Done. Click a time to play that moment in the golden edit."); }
   } catch (e) {
     if (e.name === "AbortError"){ if (mine()) fcStat("Stopped."); }
@@ -5702,12 +5707,14 @@ function fcProjCard(J, li){
   if (J.err) return '<div class="cscard"><div class="cshead"><span class="csname">Project folder</span><span class="csbadge unsure">Couldn\'t read</span></div><p class="fcnote">' + esc(J.err) + "</p></div>";
   const found = [J.edl ? "EDL (" + J.edl + (J.usedEdl ? ", used above" : "") + ")" : "", J.xml ? "XML (" + J.xml + (J.usedXml ? ", used above" : "") + ")" : "", J.srt ? "captions (" + J.srt + (J.srtNames.length > 1 ? "; " + (J.srtNames.length - 1) + " older version" + (J.srtNames.length > 2 ? "s" : "") + " ignored" : "") + ")" : "",
     J.music.length ? J.music.length + " sound file" + (J.music.length === 1 ? "" : "s") + " (" + J.music.join(", ") + ")" : "", J.project.length ? "project file (" + J.project.join(", ") + ")" : "", J.notes.length ? J.notes.length + " text note" + (J.notes.length === 1 ? "" : "s") : ""].filter(Boolean);
-  const facts = [li("ok", "Found " + J.count + " file" + (J.count === 1 ? "" : "s") + ": " + (found.join("; ") || "nothing the check uses") + (J.videos ? "; " + J.videos + " video" + (J.videos === 1 ? "" : "s") + " skipped (not downloaded)" : ""))];
+  const facts = [li("ok", "Found " + J.count + " file" + (J.count === 1 ? "" : "s") + ": " + (found.join("; ") || "nothing the check uses") + (J.videos ? "; " + J.videos + " video" + (J.videos === 1 ? "" : "s") + " skipped (not needed here)" : ""))];
   let bad = 0, warnN = 0;
   if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false).length; bad += n;
     facts.push(li(n ? "bad" : "ok", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d" + (c.cl && c.cl.verdict === "different" ? " (the golden edit shows \u201c" + esc(c.cl.seen_text) + "\u201d)" : c.cl && c.cl.verdict === "missing" ? " (not on screen)" : "")).join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" + (L.some(c => c.cl) ? " with the same words" : "") : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " missing or worded differently in the golden edit" : "") + (L.length - y - n ? "; " + (L.length - y - n) + " can't be told" : "")))); }
   (J.musicRes || []).forEach(m => {
-    if (m.err){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + " couldn't be read (" + esc(m.err) + ").")); return; }
+    if (m.err){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + " couldn't be read" + (/NotReadable|could not be read|permission/i.test(m.err)
+      ? ": the browser lost access to it. This usually means the file is stored online only (OneDrive, iCloud or Dropbox) or was moved after it was picked; make it available offline (or copy it to your desktop) and upload it again."
+      : " (" + esc(m.err) + ").") + " The rest of the check doesn't depend on it.")); return; }
     if (!m.found){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + ": not picked out in the golden edit's sound (not used, or too quiet under other sound to tell)" + (m.expAt != null ? "; the XML places it at " + fcG(m.expAt) : "") + ".")); return; }
     const start = Math.max(0, m.off), into = m.off < 0 ? -m.off : 0, agree = m.exp == null ? null : Math.abs(m.off - m.exp) <= 0.15 || (m.expScore != null && m.expScore >= 0.9 * m.score);
     if (agree === false) bad++;
@@ -5757,6 +5764,10 @@ function fcRender(){
       + fcNotesHtml(f.notes) + "</div>";
   };
   let h = R.files.map(card).join("");
+  if (R.edlAudioOnly){ const A = R.edlAudioOnly, t = A.tracks;
+    h += '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge pre_edited">No video</span></div><ul class="fcfacts">'
+      + li("bad", "The EDL lists only sound: " + A.n + " audio edit" + (A.n === 1 ? "" : "s") + " (track" + (t.length === 1 ? " " + t[0] : "s " + t[0] + "\u2013" + t[t.length - 1]) + ") and no video edits, so the shots can't be checked from it.")
+      + li("bad", "It was most likely exported with only the audio tracks switched on. An EDL of the video track (V1) is needed.") + "</ul></div>"; }
   if (R.proj) h += fcProjCard(R.proj, li);
   if (R.warn.length || R.claude) h += '<p class="fcnote">' + [R.warn.length ? "Note: " + esc(R.warn.join("; ")) + "." : "", R.claude ? esc(R.claude.model + " looked at the doubtful shots · ≈ $" + (R.claude.cost_usd || 0).toFixed(3)) : "", "Checked " + new Date(R.at).toLocaleString() + "."].filter(Boolean).join(" ") + "</p>";
   out.innerHTML = h;
