@@ -3356,13 +3356,14 @@ function pjMusicMatch(GB, MB){
     for (let b = 0; b < 6; b++){ let m = 0, s = 0; for (let f = 0; f < n; f++){ const x = B.v[(f + 1) * 7 + b] - B.v[f * 7 + b]; d[f * 6 + b] = x; m += x; } m /= n;
       for (let f = 0; f < n; f++){ d[f * 6 + b] -= m; s += d[f * 6 + b] ** 2; } s = Math.sqrt(s / n) || 1; for (let f = 0; f < n; f++) d[f * 6 + b] /= s; }
     return { d, n }; };
-  const G = prep(GB), M = prep(MB), sc = [];
-  for (let off = -(M.n - 100); off <= G.n - 100; off++){
-    const a = Math.max(0, off), b = Math.min(G.n, M.n + off); if (b - a < 100) continue;
+  /* a song needs 5 s of overlap; a short sound effect (a pop, a whoosh) is matched over most of its own length */
+  const G = prep(GB), M = prep(MB), sc = [], need = Math.max(12, Math.min(100, Math.floor(M.n * 0.8)));
+  for (let off = -(M.n - need); off <= G.n - need; off++){
+    const a = Math.max(0, off), b = Math.min(G.n, M.n + off); if (b - a < need) continue;
     let s = 0; for (let f = a; f < b; f++){ const g = f * 6, m = (f - off) * 6; for (let k = 0; k < 6; k++) s += G.d[g + k] * M.d[m + k]; }
     sc.push([off, s / ((b - a) * 6)]);
   }
-  if (!sc.length) return { found: false, score: 0 };
+  if (!sc.length) return { found: false, score: 0, dur: MB.n / 20, at: () => null };
   const vals = sc.map(x => x[1]).sort((a, b) => a - b), p95 = vals[Math.floor(vals.length * 0.95)], best = sc.reduce((a, x) => x[1] > a[1] ? x : a);
   const at = o => { const x = sc.find(q => q[0] === Math.round(o * 20)); return x ? x[1] : null; };
   return { found: best[1] > Math.max(0.2, p95 + 0.08), off: best[0] / 20, score: +best[1].toFixed(3), p95: +p95.toFixed(3), dur: MB.n / 20, at };
@@ -4772,7 +4773,7 @@ async function fcRun(){
         prog("Listening for " + m.name + " in the golden edit" + (ms.length > 1 ? " (" + (mi + 1) + " of " + ms.length + ")" : ""));
         try { const MB = tsBands(await tsDecode16k(await m.get(), 600)), r = pjMusicMatch(GB, MB);
           const xi = xa.find(a => tsNormName(a.name) === tsNormName(m.name)); r.exp = xi ? xi.r0 - (xi.s || 0) : null; r.expAt = xi ? xi.r0 : null;
-          r.expScore = r.exp != null ? r.at(r.exp) : null; delete r.at;
+          r.expScore = r.exp != null && r.at ? r.at(r.exp) : null; delete r.at;
           musicRes.push({ name: m.name, ...r }); }
         catch (e) { if (e.name === "AbortError") throw e; musicRes.push({ name: m.name, err: e.message || String(e) }); }
       }
@@ -5715,6 +5716,10 @@ function fcProjCard(J, li){
     if (m.err){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + " couldn't be read" + (/NotReadable|could not be read|permission/i.test(m.err)
       ? ": the browser lost access to it. This usually means the file is stored online only (OneDrive, iCloud or Dropbox) or was moved after it was picked; make it available offline (or copy it to your desktop) and upload it again."
       : " (" + esc(m.err) + ").") + " The rest of the check doesn't depend on it.")); return; }
+    /* a short sound effect: it can be used several times or sit under the music, so it's described, never flagged */
+    if (m.dur != null && m.dur < 10){ const exS = m.expScore != null && m.found && m.expScore >= 0.8 * m.score;
+      facts.push(li("ok", "Sound effect: " + esc(m.name) + (m.found ? " is heard in the golden edit (clearest at " + fcG(Math.max(0, m.off)) + ")" + (m.expAt != null ? (exS || Math.abs(m.off - m.exp) <= 0.15 ? ", where the XML places it" : "; the XML places it at " + fcG(m.expAt)) : "")
+        : " couldn't be picked out in the golden edit's sound (short effects are often hidden under music)" + (m.expAt != null ? "; the XML places it at " + fcG(m.expAt) : "")) + ".")); return; }
     if (!m.found){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + ": not picked out in the golden edit's sound (not used, or too quiet under other sound to tell)" + (m.expAt != null ? "; the XML places it at " + fcG(m.expAt) : "") + ".")); return; }
     const start = Math.max(0, m.off), into = m.off < 0 ? -m.off : 0, agree = m.exp == null ? null : Math.abs(m.off - m.exp) <= 0.15 || (m.expScore != null && m.expScore >= 0.9 * m.score);
     if (agree === false) bad++;
