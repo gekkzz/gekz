@@ -3048,14 +3048,19 @@ function tsParseFCPXML(doc){
   kids(spine).forEach(el => { const off = T(el.getAttribute("offset")); if (off != null) visit(el, off - tc0, 0); });
   return { items, titles, fps, audio, transitions, size: fsize[seq.getAttribute("format")] || null };
 }
-function tsParseXML(text, hidden){
+function tsParseXML(text, hidden, gdur){
   const doc = new DOMParser().parseFromString(String(text || ""), "application/xml");
   if (doc.querySelector("parsererror")) return { events: [], zooms: [], fps: 30, error: "not readable XML" };
   if (doc.documentElement && doc.documentElement.tagName === "fcpxml") return tsFlattenEdits(tsParseFCPXML(doc), "fcpxml", hidden);
   const seq = doc.querySelector("sequence"); if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the XML" };
   const kid = (el, name) => el && [...el.children].find(c => c.tagName === name);
   const txt = (el, name) => { const c = kid(el, name); return c ? c.textContent.trim() : ""; };
-  const rate = kid(seq, "rate"), tb = +txt(rate, "timebase") || 30, ntsc = /true/i.test(txt(rate, "ntsc")), fps = ntsc ? tb * 1000 / 1001 : tb;
+  const rate = kid(seq, "rate"), tb = +txt(rate, "timebase") || 30, ntsc = /true/i.test(txt(rate, "ntsc"));
+  let fps = ntsc ? tb * 1000 / 1001 : tb, fpsFix = null;
+  /* Premiere writes footage at 29.97 fps or slightly variable 30 fps (phones) as "29" (23 and 59 the same way): the frame
+     counts are right, the label is one short. When the length only fits the golden edit at the next rate up, use that. */
+  if (!ntsc && [23, 29, 59].includes(tb) && gdur > 0){ const dF = +txt(seq, "duration") || 0, off = f => Math.abs(dF / f - gdur);
+    if (dF && off(tb) > 2 / tb){ const c = [tb + 1, (tb + 1) * 1000 / 1001].sort((a, b) => off(a) - off(b))[0]; if (off(c) <= 1.5 / c){ fpsFix = { from: tb, to: +c.toFixed(3) }; fps = c; } } }
   const files = {};                                                           /* <file id> can be defined once and referenced later */
   doc.querySelectorAll("file[id]").forEach(f => { const n = txt(f, "name") || (txt(f, "pathurl").split("/").pop() || ""); if (n) files[f.getAttribute("id")] = decodeURIComponent(n); });
   const isFootage = n => /\.(mp4|mov|m4v|avi|mkv|mts|m2ts|mxf|webm|3gp|hevc)$/i.test(n || "");
@@ -3079,9 +3084,14 @@ function tsParseXML(text, hidden){
         const v = kid(pr, "value"); if (!v) continue; const x = +txt(v, "horiz"), y = +txt(v, "vert"); if (isFinite(x) && isFinite(y)) return { x, y }; } }
     return null; };
   const hasFx = (c, re) => [...c.querySelectorAll("filter > effect, effect")].some(e => re.test(txt(e, "name") + " " + txt(e, "effectid")) && !/false/i.test(txt(e.parentElement, "enabled")));
+  /* Premiere's Essential Graphics keep the words in a coded block (base64); the readable runs in it are the words and font names */
+  const blobWords = v => { try { const b = atob(v.replace(/\s+/g, "")), w = (b.match(/[\x20-\x7e\r\n]{2,}/g) || []).map(x => x.replace(/[\r\n]+/g, " ").trim())
+      .filter(x => /[A-Za-z0-9]/.test(x) && !/^[A-Z][A-Za-z]+(?:-[A-Za-z]+)+$/.test(x) && !/^[A-Za-z]{1,2}$/.test(x)); return w.join(" "); } catch (_) { return ""; } };
+  const isBlob = v => v.length >= 40 && /^[A-Za-z0-9+/=\s]+$/.test(v) && !/\s/.test(v.trim());
   const textOf = c => { const out = [];                                       /* the words of a text / title generator */
-    c.querySelectorAll("parameter").forEach(pr => { const id = (txt(pr, "parameterid") + " " + txt(pr, "name")).toLowerCase(), v = txt(pr, "value");
-      if (/^(str|text)\b|text$|string/.test(id) && v && !/^[-\d.\s]+$/.test(v)) out.push(v.replace(/\s+/g, " ").trim()); });
+    c.querySelectorAll("effect").forEach(e => { if (/GraphicAndType/i.test(txt(e, "effectid"))){ const n = txt(e, "name").replace(/\s+/g, " ").trim(); if (n && !/^graphic$/i.test(n)) out.push(n); } });
+    if (!out.length) c.querySelectorAll("parameter").forEach(pr => { const id = (txt(pr, "parameterid") + " " + txt(pr, "name")).toLowerCase(), v = txt(pr, "value");
+      if (/^(str|text)\b|text$|string/.test(id) && v && !/^[-\d.\s]+$/.test(v)){ const t = isBlob(v) ? blobWords(v) : v; if (t) out.push(t.replace(/\s+/g, " ").trim()); } });
     return [...new Set(out)].join(" / ").slice(0, 300); };
   /* a sequence's video tracks; a nested sequence inside it is read the same way and placed where it sits */
   const readTracks = (sq, place, depth) => {
@@ -3159,7 +3169,7 @@ function tsParseXML(text, hidden){
   seq.querySelectorAll("media > audio > track > clipitem").forEach(c => { const f = kid(c, "file"), n = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
     const st = +txt(c, "start"), en = +txt(c, "end"); if (/\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(n || "") && en > st) audio.push({ r0: st / fps, r1: en / fps, name: n, s: (+txt(c, "in") || 0) / fps }); });
   const scx = seq.querySelector(":scope > media > video > format > samplecharacteristics"), size = scx && +txt(scx, "width") > 0 ? [+txt(scx, "width"), +txt(scx, "height")] : null;
-  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size, audioAll }, "xmeml", hidden);
+  const out = tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size, audioAll }, "xmeml", hidden); out.fpsFix = fpsFix; return out;
 }
 /* both XML formats: at any moment the highest footage track is what's on screen; scale keyframes become slow zooms */
 function tsFlattenEdits(P, kind, hidden){
@@ -5066,6 +5076,7 @@ async function fcRun(){
       const offNote = (list, how) => { const by = {}; list.forEach(h => { (by[stem(h.clip)] = by[stem(h.clip)] || []).push(h); });
         Object.entries(by).forEach(([nm, hs]) => res.notes.push(nm + " sits on a video track above the shots at " + hs.slice(0, 6).map(h => fcGR(h.r0, h.r1)).join(", ") + (hs.length > 6 ? " and " + (hs.length - 6) + " more" : "") + ", but " + how
           + " The " + kind + " export doesn't record that a track is off, so it lists " + nm + " as the picture there; the shots underneath were checked instead, and they're what the golden edit shows.")); };
+      if (meta.fpsFix) res.notes.push("The XML labels its frame rate " + meta.fpsFix.from + " fps, but its frames line up with the golden edit at " + meta.fpsFix.to + " fps: Premiere rounds near-" + Math.round(meta.fpsFix.to) + " fps footage (phone clips, 29.97 fps) down when it exports, so the timings were read at " + meta.fpsFix.to + " fps.");
       if (meta.hidden && meta.hidden.length) offNote(meta.hidden, "that track is switched off in the Resolve project, so " + "only its sound is used there (a voiceover, for example).");
       if (hidTop.length) offNote(hidTop, "the golden edit doesn't show it there while the shots underneath match: its track was most likely switched off in the editor, so only its sound is used (a voiceover, for example).");
       res.fx = fx.map(x => ({ ...x, idx: x.row ? x.row.idx : null, row: undefined }));
@@ -5077,7 +5088,7 @@ async function fcRun(){
       res.rows = rows;
       return res;
     };
-    if (xmlText){ const RV = pjRv(P, gdur), x = tsParseXML(xmlText, RV && RV.hidden); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
+    if (xmlText){ const RV = pjRv(P, gdur), x = tsParseXML(xmlText, RV && RV.hidden, gdur); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
     if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps), e.transitions)); else warn.push("the EDL had no edits the app could read"); }
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
