@@ -3527,6 +3527,7 @@ function tsEdlCheck(edl, G, srcs, clips){
     if (!S){ row.why = stem(clips[ci].name) + " couldn't be read"; out.push(row); continue; }
     let off = 0;                                                               /* camera timecode: find where the clip's timecode starts */
     if (e.s1 > S.dur + 1){ row.why = "the EDL's source times are camera timecode beyond the file's length"; out.push(row); continue; }
+    if (S.cov && Math.max(e.s0, e.s0 + (e.r1 - e.r0) * (e.speed || 1)) > S.cov + 0.2){ row.why = "this browser could only read " + stem(clips[ci].name) + " up to " + S.cov.toFixed(1) + " s"; out.push(row); continue; }
     const inBlend = t => (edl.blend || []).some(w => t > w[0] - 0.02 && t < w[1] + 0.02);   /* frames mid-transition show two shots at once */
     const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= e.r0 + 0.08 && G.times[k] <= e.r1 - 0.08 && !inBlend(G.times[k])) ks.push(k);
     if (ks.length < 2){ row.status = "too short to check"; out.push(row); continue; }
@@ -3589,8 +3590,14 @@ const tsNear = (times, t) => { let lo = 0, hi = times.length - 1; if (t <= times
   while (hi - lo > 1){ const m = (lo + hi) >> 1; if (times[m] < t) lo = m; else hi = m; } return t - times[lo] < times[hi] - t ? lo : hi; };
 /* the browser's video decoder occasionally gives up partway on a large clip; one more try usually works */
 async function tsFingerprintRetry(blob, sig, aspect, fps, onPct){
-  try { return await tsFingerprint(blob, sig, aspect, fps, onPct); }
+  let r;
+  try { r = await tsFingerprint(blob, sig, aspect, fps, onPct); }
   catch (e) { if (e.name === "AbortError") throw e; return tsFingerprint(blob, sig, aspect, fps, onPct); }
+  /* a decode that stopped early (the last frame read well before the end): read once more, and keep the longer one */
+  const end = x => x.times[x.count - 1] || 0;
+  if (r.dur && end(r) < r.dur - 1){ try { const r2 = await tsFingerprint(blob, sig, aspect, fps, onPct); if (end(r2) > end(r)) r = r2; } catch (e) { if (e.name === "AbortError") throw e; } }
+  if (r.dur && end(r) < r.dur - 1) r.cov = end(r);                            /* how far it could be read: shots beyond that aren't judged */
+  return r;
 }
 async function tsFingerprint(blob, sig, aspect, fps, onPct){
   const h = Math.max(16, Math.round(TS_FP_W / aspect));
@@ -4600,11 +4607,17 @@ async function fcGrab1(P, times, W, H, sig){
     const blank = g => { const d = g.getImageData(0, 0, W, H).data; let mx = 0; for (let i = 0; i < d.length; i += 16) mx = Math.max(mx, d[i], d[i + 1], d[i + 2]); return mx < 12; };
     for (const t of times){
       const c = document.createElement("canvas"); c.width = W; c.height = H; const g = c.getContext("2d", { willReadFrequently: true });
-      for (let tries = 0; tries < 3; tries++){
+      /* also re-read a picture identical to the one grabbed before at another time: a browser tab in the background can
+         hand back the previous frame after a seek */
+      const sig8 = () => { const d = g.getImageData(0, 0, W, H).data; let s = 0; for (let i = 0; i < d.length; i += 64) s = (s * 31 + d[i] + d[i + 1] * 7) >>> 0; return s; };
+      for (let tries = 0; tries < 4; tries++){
         const want = Math.min(v.duration - 0.05, Math.max(0, t)) + (tries ? 0.001 * tries : 0);
         v.currentTime = want; await tsWait(v, "seeked", 30000, sig); if (tries) await painted(); else await Promise.race([painted(), new Promise(r => setTimeout(r, 60))]);
+        if (tries >= 2) await new Promise(r => setTimeout(r, 300));
         g.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
-        if (!blank(g)) break;
+        const s = sig8(), stale = P.last && P.last.s === s && Math.abs(P.last.t - t) > 0.2;
+        if (!blank(g) && !stale){ P.last = { s, t }; break; }
+        if (tries === 3) P.last = { s, t };
       }
       out.push(c); }
     out.vw = vw; out.vh = vh;
@@ -4686,6 +4699,7 @@ async function fcRun(){
       while (next < clips.length){
         const ci = next++, c = clips[ci];
         try { const bytes = await tsBytes(c.url, sig, () => {}); srcs[ci] = await tsFingerprintRetry(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
+          if (srcs[ci].cov) warn.push("this browser could only read " + stem(c.name) + " up to " + srcs[ci].cov.toFixed(1) + " s of " + srcs[ci].dur.toFixed(1) + " s, so shots from later in it weren't judged (press Check Files again to retry)");
           if (GB && bytes.byteLength < 6e8){ try { SB[ci] = tsBands(await tsDecode16k(bytes, srcs[ci].dur + 1)); } catch (e) { if (e.name === "AbortError") throw e; } } }
         catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + (e.message || e) + ")"); }
         pct[ci] = 1; show();
@@ -5333,8 +5347,11 @@ async function fcRun(){
         part.forEach((x, q) => { const y = 8 + q * (fh + 34);
           g.fillStyle = "#ffd60a"; g.fillText("#" + x.id, 10, y + 20);
           g.fillStyle = "#9cf"; g.fillText("GOLDEN", 70, y + 16); g.fillText("FILE SAYS", 70 + 3 * (fw + 6) + 24, y + 16);
-          x.gf.forEach((f, k) => g.drawImage(f, 70 + k * (fw + 6), y + 22));
-          x.sf.forEach((f, k) => g.drawImage(f, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), y + 22)); });
+          /* every frame carries its own label and colour (golden green, file orange), so the two sides can't be mixed up */
+          const tag = (f, x0, lab, col) => { if (!f) return; g.drawImage(f, x0, y + 22); g.strokeStyle = col; g.lineWidth = 3; g.strokeRect(x0 + 1.5, y + 23.5, f.width - 3, f.height - 3);
+            g.fillStyle = "rgba(0,0,0,.75)"; g.fillRect(x0 + 3, y + 25, 34, 20); g.fillStyle = col; g.font = "bold 14px sans-serif"; g.fillText(lab, x0 + 7, y + 40); g.font = "bold 15px sans-serif"; };
+          x.gf.forEach((f, k) => tag(f, 70 + k * (fw + 6), "G" + (k + 1), "#5be37a"));
+          x.sf.forEach((f, k) => tag(f, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), "F" + (k + 1), "#ffa23a")); });
         sheets.push(c.toDataURL("image/jpeg", 0.85).split(",")[1]);
       }
       const body = { duration: gdur, sheets, items: items.map(it => ({ id: it.id, kind: it.f.kind, t0: it.r.r0, t1: it.r.r1, clip: stem(clips[it.r.ci].name), s0: it.r.s0, s1: it.r.s1, speed: it.r.speed, found: fcPlain(it.r.found) })) };
