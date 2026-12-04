@@ -260,6 +260,11 @@ td.c-view{display:none}
 #tsOut{display:flex;flex-direction:column;gap:12px}
 .tsrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tsstat{font-size:13px;color:var(--mut);line-height:1.4}
+.tswc{display:flex;flex-direction:column;gap:5px;margin-top:10px}
+.tswcb{display:flex;gap:8px;flex-wrap:wrap}
+.tswcb .btn{font-size:13px;padding:5px 12px;opacity:.55;background:#2a2d31;border-color:#3a3e44;color:#c9ccd1}
+.tswcb .btn.on{opacity:1;background:var(--pass);border-color:#4f9a3c;color:#fff}
+.tswc .tsstat{font-size:12px}
 .tsedl{font-size:13px;padding:5px 12px}
 .tsedl.has{background:var(--pass);border-color:#4f9a3c;color:#fff}
 .tsedl.none{background:var(--fail);border-color:#b23a3b;color:#fff}
@@ -635,18 +640,23 @@ td.id{width:64px}
         <button class="btn" id="tsStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)"><span class="lbl">Upload EDL</span><input id="tsEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
         <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML / FCPXML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
+        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project files"><span class="lbl">Upload Project Files (.DRA / .DRP)</span><input id="tsProjIn" class="pjin" type="file" multiple hidden accept=".zip,.dra,.drp,.drt,.prproj,.fcpxml,.fcpxmld,.xml,.edl,.srt,.vtt,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.ogg,.caf,.txt,.md"></label>
         <button class="btn tsaddp" id="tsAddPrompt" type="button" hidden title="Paste the task's original prompt, so the prompt build also writes a Merged Prompt">Add original prompt</button>
         <span class="tsstat" id="tsStat" aria-live="polite">Writes a new prompt from the golden edit, and merges it with the original prompt when there is one.</span>
         <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next rebuild, e.g. the second caption is wrong" aria-label="Feedback for the next rebuild">
       </div>
+      <div class="tswc" role="group" aria-label="Prompt word count">
+        <div class="tswcb"><button class="btn on" type="button" data-wc="uncapped" aria-pressed="true">Uncapped</button><button class="btn" type="button" data-wc="25" aria-pressed="false">25 or less</button><button class="btn" type="button" data-wc="50" aria-pressed="false">25 - 50</button></div>
+        <span class="tsstat">Word count of the prompt that gets built</span>
+      </div>
       <form id="tsPw" class="tcpw tspw" hidden><label for="tsPwIn">Check password</label><input id="tsPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit" id="tsPwGo">Build Prompt</button></form>
       <div id="tsOut" hidden>
         <div class="pbox">
-          <div class="pbar"><label for="tsNew">New Prompt</label><span class="nact"><span class="tip" id="tsNewTip" aria-live="polite"></span><button class="btn" id="tsNewCopy">Copy</button></span></div>
+          <div class="pbar"><label for="tsNew">New Prompt</label><span class="nact"><span class="tip" id="tsNewWc"></span><span class="tip" id="tsNewTip" aria-live="polite"></span><button class="btn" id="tsNewCopy">Copy</button></span></div>
           <textarea id="tsNew" class="notes pnotes" spellcheck="false"></textarea>
         </div>
         <div class="pbox" id="tsMergedBox">
-          <div class="pbar"><label for="tsMerged">Merged Prompt</label><span class="nact"><span class="tip" id="tsMergedTip" aria-live="polite"></span><button class="btn" id="tsMergedCopy">Copy</button></span></div>
+          <div class="pbar"><label for="tsMerged">Merged Prompt</label><span class="nact"><span class="tip" id="tsMergedWc"></span><span class="tip" id="tsMergedTip" aria-live="polite"></span><button class="btn" id="tsMergedCopy">Copy</button></span></div>
           <textarea id="tsMerged" class="notes pnotes" spellcheck="false"></textarea>
         </div>
         <div class="tsinfo" id="tsInfo"></div>
@@ -665,7 +675,7 @@ td.id{width:64px}
         <button class="btn" id="fcStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0"><span class="lbl">Upload EDL</span><input id="fcEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
         <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML / FCPXML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
-        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project Files (.DRA / .DRP)</span><input id="fcProjIn" type="file" multiple hidden accept=".zip,.dra,.drp,.drt,.prproj,.fcpxml,.fcpxmld,.xml,.edl,.srt,.vtt,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.ogg,.caf,.txt,.md"></label>
+        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project Files (.DRA / .DRP)</span><input id="fcProjIn" class="pjin" type="file" multiple hidden accept=".zip,.dra,.drp,.drt,.prproj,.fcpxml,.fcpxmld,.xml,.edl,.srt,.vtt,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.ogg,.caf,.txt,.md"></label>
       </div>
       <span class="tsstat fcstat" id="fcStat" aria-live="polite">Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.</span>
       <form id="fcPw" class="tcpw tspw" hidden><label for="fcPwIn">Check password</label><input id="fcPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Check Files</button></form>
@@ -2505,7 +2515,7 @@ function tsLoad(){
   else if (tsTask !== cur) tsStat("A retest is still running for task " + (tsTask ? tLabel(tsTask) : "") + ". Its prompts will be saved there.");
   if (!r){ $("tsOut").hidden = true; return; }
   $("tsOut").hidden = false;
-  $("tsNew").value = r.newP || ""; $("tsMerged").value = r.merged || "";
+  $("tsNew").value = r.newP || ""; $("tsMerged").value = r.merged || ""; tsWords();
   $("tsMergedBox").hidden = !r.merged;
   tsInfo(r);
 }
@@ -2556,6 +2566,9 @@ function tsDiffHTML(a, b){
 }
 function tsStaleCheck(){ const e = $("tsStale"), r = tsGet(); if (e && r) e.hidden = !r.merged || $("notesPrompt").value.trim() === (r.orig || ""); }
 ["tsNew", "tsMerged"].forEach(id => $(id).addEventListener("input", () => { const r = tsGet(); if (!r) return; r[id === "tsNew" ? "newP" : "merged"] = $(id).value; tsPut(r); }));
+/* word counts next to the built prompts */
+function tsWords(){ [["tsNew", "tsNewWc"], ["tsMerged", "tsMergedWc"]].forEach(([a, b]) => { const n = ($(a).value.trim().match(/\S+/g) || []).length; $(b).textContent = n ? n + " words" : ""; }); }
+$("tsNew").addEventListener("input", tsWords); $("tsMerged").addEventListener("input", tsWords);
 $("tsNewCopy").addEventListener("click", () => copyText($("tsNew").value, $("tsNewTip")));
 $("tsMergedCopy").addEventListener("click", () => copyText($("tsMerged").value, $("tsMergedTip")));
 
@@ -3782,7 +3795,7 @@ async function tsSourceMap(ctx){
   let edlRows = null, xmlZooms = null, xmlTitles = null, listFrom = "", audioClips = [], grabFailed = false;
   const edl = ctx.edlText ? tsParseEDL(ctx.edlText, ctx.fps || 30) : null;
   if (edl && !edl.events.length) warn.push("the EDL had no edits the app could read");
-  if (ctx.xmlText){ const x = tsParseXML(ctx.xmlText);
+  if (ctx.xmlText){ const x = tsParseXML(ctx.xmlText, ctx.hidden, ctx.fr && ctx.fr.dur);
     if (x.events.length){
       prog("Matching to source clips: checking the XML against the golden edit…");
       edlRows = tsEdlCheck({ events: x.events, fps: x.fps }, G, srcs, clips); listFrom = "xml"; tsFixCameraTC(edlRows, G, srcs, clips, x.fps);
@@ -3987,7 +4000,8 @@ async function tsRun(){
   let warn = "", timer = null;
   try {
     /* measuring (frames, shot changes, audio, source map) is kept for this session, so a feedback revision goes straight to Claude */
-    const mKey = key + "|" + gold.url + "|" + V().clips.map(c => c.url).join(",") + "|" + (task.edlUpload ? hashText(task.edlUpload) : sc(task.n, "edl")) + "|" + (task.xmlUpload ? hashText(task.xmlUpload) : sc(task.n, "xml"));
+    const mKey = key + "|" + gold.url + "|" + V().clips.map(c => c.url).join(",") + "|" + (task.edlUpload ? hashText(task.edlUpload) : sc(task.n, "edl")) + "|" + (task.xmlUpload ? hashText(task.xmlUpload) : sc(task.n, "xml"))
+      + "|" + (task.projUpload ? task.projUpload.files.map(f => (f.path || f.file.name) + ":" + f.file.size).join(",") : sc(task.n, "proj"));
     const measure = async () => {
       let warn = "";
       const fr = await tsFrames(gold.url, sig, prog);
@@ -4021,8 +4035,18 @@ async function tsRun(){
       let xmlText = null;
       try { prog("Reading the XML…"); xmlText = await tsXmlText(task, sig); }
       catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The XML couldn't be read (" + (e.message || e) + "), so it wasn't used."; }
+      /* the editor's project files: clips used only for their sound (on a switched-off track), Dynamic Zooms, the
+         captions file and the music files. They sharpen the source map and the prompt; nothing here is required. */
+      let PJ = null, project = null;
+      try { if (task.projUpload || sc(task.n, "proj").trim()){ prog("Reading the project files…"); PJ = await pjGet(task, sig); } }
+      catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The project files couldn't be read (" + (e.message || e) + "), so they weren't used."; }
+      const RV = PJ ? pjRv(PJ, fr.dur) : null;
+      if (PJ){ project = { captions: PJ.srt ? PJ.srt.cues.slice(0, 120).map(c => ({ t0: +c.t0.toFixed(2), t1: +c.t1.toFixed(2), text: c.text })) : [],
+        music: (PJ.music || []).map(m => m.name).slice(0, 12), hidden: RV ? RV.hidden.map(h => ({ clip: stem(h.name), r0: +h.r0.toFixed(2), r1: +h.r1.toFixed(2) })) : [],
+        effects: RV ? RV.items.filter(i => i.dz).map(i => ({ clip: stem(i.name), r0: +i.r0.toFixed(2), r1: +i.r1.toFixed(2), what: "Dynamic Zoom" })) : [] };
+        if (!edlText && PJ.edl) edlText = PJ.edl.text; }
       if (bytes){
-        try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, xmlText, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
+        try { src = await tsSourceMap({ goldBytes: bytes, gold, fr, shots, pcm, clips: V().clips.slice(), sig, prog, edlText, xmlText, hidden: RV ? RV.hidden : null, fps: [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - goldFps) < Math.abs(a - goldFps) ? b : a, 30) }); if (src.warn.length) warn = (warn ? warn + " " : "") + "Source matching: " + src.warn.join("; ") + "."; }
         catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The source clips couldn't be compared (" + (e.message || e) + "), so speed, takes, left-out parts and added sounds are not measured."; }
       }
       /* replace what the speech model heard in speed-changed parts with the raw-speed transcription */
@@ -4042,19 +4066,19 @@ async function tsRun(){
       else if (finalShots){ const srcAt = src ? tsSrcFrames(src.map, V().clips.slice(), sig) : null;
         try { zooms = await tsShotZooms(gold.url, finalShots, fr.dur, sig, prog, srcAt); } catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "Slow zooms couldn't be measured (" + (e.message || e) + ")."; } finally { if (srcAt) srcAt.close(); } }
       return { fr: { dur: fr.dur, W: fr.W, H: fr.H, n: fr.frames.length }, sheets, spectro, transcript, audio, srcBody, skipSheets: (src && src.skipSheets) || [], zooms,
-               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "", xml: !!s.xml })), warn, retry: !!(src && src.grabFailed) };
+               shotsOut: finalShots && finalShots.map(s => ({ t: s.t, kind: s.kind, scale: s.scale, jump: !!s.jump, edl: s.edl || "", xml: !!s.xml })), warn, retry: !!(src && src.grabFailed), project };
     };
     let M = tsMeasured.get(mKey);
     if (M) prog("Using this session's measurements of the golden edit…"); else { M = await measure(); if (!M.retry) tsMeasured.set(mKey, M); }   /* not kept when a step should be retried */
     warn = M.warn;
-    const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut, zooms } = M;
+    const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut, zooms, project = null } = M;
     const t0 = Date.now(); prog("Asking Claude… 0s (usually under two minutes)");
     timer = setInterval(() => prog("Asking Claude… " + Math.round((Date.now() - t0) / 1000) + "s (usually under two minutes)"), 1000);
     const kill = setTimeout(() => tsCtl && tsCtl.abort(), 260000);
     let res, data;
     try {
       res = await fetch("/api/synth", { method: "POST", signal: sig, headers: { "content-type": "application/json", "x-check-password": tcPass },
-        body: JSON.stringify({ sheets, spectro, transcript, audio, prompt: orig, multi, feedback, source: srcBody, skipSheets, shots: shotsOut, zooms, mode: revise ? "revise" : "fresh",
+        body: JSON.stringify({ sheets, spectro, transcript, audio, prompt: orig, multi, feedback, source: srcBody, skipSheets, shots: shotsOut, zooms, mode: revise ? "revise" : "fresh", words: tsWc, project,
           previous: prevRec ? { new_prompt: prevRec.newP || "", merged_prompt: prevRec.merged || "" } : null, video: { duration: fr.dur, width: fr.W, height: fr.H, frames: fr.n } }) });
       data = await res.json().catch(() => null);
     } finally { clearTimeout(kill); }
@@ -4116,7 +4140,7 @@ $("tsXmlIn").addEventListener("change", e => tsEditUpload(e, "xml"));
 $("fcXmlIn").addEventListener("change", e => tsEditUpload(e, "xml", fcStat));
 $("fcEdlIn").addEventListener("change", e => tsEditUpload(e, "edl", fcStat));
 /* Upload Project: a zip, several files, or a folder dropped on the button */
-async function pjUpload(files, label){
+async function pjUpload(files, label, fcStat = window.fcStat){
   if (!cur || !files.length) return; const t = cur;
   /* video files picked one by one aren't project files (source clips and the golden edit have their own buttons);
      videos inside a folder or zip are just skipped when it's read */
@@ -4132,8 +4156,10 @@ async function pjUpload(files, label){
   } catch (err) { delete t.projUpload; delete t.proj; if (cur === t) fcStat("That project couldn't be read (" + (err.message || err) + ").", true); }
   tsEdlBtn();
 }
-$("fcProjIn").addEventListener("change", e => { const fs = [...(e.target.files || [])].map(file => ({ file, path: file.webkitRelativePath || file.name })); e.target.value = ""; pjUpload(fs); });
-{ const b = $("fcProjIn").closest("label");
+/* the same project files serve the EDL/XML check and the prompt build: one button on each tab */
+document.querySelectorAll(".pjin").forEach(inp => { const st = inp.id === "tsProjIn" ? tsStat : fcStat;
+inp.addEventListener("change", e => { const fs = [...(e.target.files || [])].map(file => ({ file, path: file.webkitRelativePath || file.name })); e.target.value = ""; pjUpload(fs, "", st); });
+{ const b = inp.closest("label");
   b.addEventListener("dragover", e => { e.preventDefault(); b.classList.add("drop"); });
   b.addEventListener("dragleave", () => b.classList.remove("drop"));
   b.addEventListener("drop", async e => { e.preventDefault(); b.classList.remove("drop");
@@ -4142,8 +4168,14 @@ $("fcProjIn").addEventListener("change", e => { const fs = [...(e.target.files |
       const rd = en.createReader(); let batch; do { batch = await new Promise((ok, no) => rd.readEntries(ok, no)); for (const c of batch) await walk(c, base + en.name + "/"); } while (batch.length); };
     for (const en of items) await walk(en, "");
     if (!out.length) out.push(...[...(e.dataTransfer.files || [])].map(file => ({ file, path: file.name })));
-    pjUpload(out, items.length === 1 ? items[0].name : ""); }); }
+    pjUpload(out, items.length === 1 ? items[0].name : "", st); }); } });
 $("tsEdlIn").addEventListener("change", e => tsEditUpload(e, "edl"));
+/* word count for the built prompt: Uncapped by default; the choice is remembered in this browser */
+const TS_WC_KEY = "rr_ts_wc"; let tsWc = "uncapped";
+try { const w = localStorage.getItem(TS_WC_KEY); if (["uncapped", "25", "50"].includes(w)) tsWc = w; } catch (_) {}
+const tsWcShow = () => document.querySelectorAll(".tswcb .btn").forEach(b => { const on = b.dataset.wc === tsWc; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); });
+document.querySelectorAll(".tswcb .btn").forEach(b => b.addEventListener("click", () => { tsWc = b.dataset.wc; try { localStorage.setItem(TS_WC_KEY, tsWc); } catch (_) {} tsWcShow(); }));
+tsWcShow();
 /* the feedback line: Enter runs Retest; an unsent draft is kept per task */
 $("tsFb").addEventListener("keydown", e => { if (e.key === "Enter"){ e.preventDefault(); tsStart(); } });
 $("tsFb").addEventListener("input", () => { const r = tsGet(); if (r){ r.draft = $("tsFb").value; tsPut(r); } });
