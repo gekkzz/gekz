@@ -4573,10 +4573,13 @@ const fcNorm = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 /* does the golden frame show the source frame, possibly zoomed in (up to about 3.4x)? Editors' zooms can be big, and a
    zoom made with some effects isn't in the exported file at all, so the search range is wider than the prompt pipeline's */
 /* the two frames in grey at three sizes, for a coarse-to-fine zoom search */
-function fcGrays(src, gold){
+function fcGrays(src, gold, norm){
   const W0 = src.width, H0 = src.height, k = Math.sqrt(3200 / (W0 * H0)), w1 = Math.max(24, Math.round(W0 * k)), h1 = Math.max(24, Math.round(H0 * k)), w2 = w1 * 2, h2 = h1 * 2;
   const w0 = Math.max(12, Math.round(w1 / 2)), h0 = Math.max(12, Math.round(h1 / 2)), g = (c, w, h) => tsGray(c, 0, W0, H0, w, h);
-  return { w0, h0, w1, h1, w2, h2, A0: g(src, w0, h0), B0: g(gold, w0, h0), A1: g(src, w1, h1), B1: g(gold, w1, h1), A2: g(src, w2, h2), B2: g(gold, w2, h2) };
+  const R = { w0, h0, w1, h1, w2, h2, A0: g(src, w0, h0), B0: g(gold, w0, h0), A1: g(src, w1, h1), B1: g(gold, w1, h1), A2: g(src, w2, h2), B2: g(gold, w2, h2) };
+  if (norm){ const st = a => { let m = 0, v = 0; for (const x of a) m += x; m /= a.length; for (const x of a) v += (x - m) * (x - m); return [m, Math.sqrt(v / a.length) || 1]; };
+    ["0", "1", "2"].forEach(n => { const A = R["A" + n], [ma, sa] = st(A), [mb, sb] = st(R["B" + n]); for (let i = 0; i < A.length; i++) A[i] = Math.min(255, Math.max(0, (A[i] - ma) / sa * sb + mb)); }); }
+  return R;
 }
 /* zoom search: every zoom and position on a small picture first, then only near the best one at the two larger sizes
    (about 20 times quicker than searching the larger pictures everywhere, same answer) */
@@ -4584,6 +4587,18 @@ function fcZS(R, lo, hi, keep){
   const c0 = tsZoomSearch(R.A0, R.B0, R.w0, R.h0, lo, hi, 0.03, null, keep);
   const c1 = tsZoomSearch(R.A1, R.B1, R.w1, R.h1, Math.max(lo, c0.s - 0.04), Math.min(hi, c0.s + 0.04), 0.01, { cx: c0.cx * R.w1 / R.w0, cy: c0.cy * R.h1 / R.h0 }, keep);
   return tsZoomSearch(R.A2, R.B2, R.w2, R.h2, Math.max(lo, c1.s - 0.015), Math.min(hi, c1.s + 0.015), 0.005, { cx: c1.cx * 2, cy: c1.cy * 2 }, keep);
+}
+/* the file's frames as Claude sees them: when the golden edit is clearly a zoomed-in, shifted view of the same picture,
+   the file's frames are cropped to that view first, so Claude compares like with like (a punch-in otherwise looks like a
+   different angle). Only when zooming makes the frames clearly closer; the text tells Claude the frames were zoomed. */
+function fcMatchView(sf, gf){
+  const zs = sf.map((s, k) => s && gf[k] ? fcZoomMatch(s, gf[k]) : null), ok = zs.filter(z => z && z.us >= 1.08 && z.e < 0.75 * z.same && z.e < 14);
+  if (ok.length < Math.max(1, Math.ceil(zs.filter(Boolean).length / 2))) return { sf, zoom: null };
+  const s0 = ok.map(z => z.us).sort((a, b) => a - b)[Math.floor(ok.length / 2)];
+  const out = sf.map((src, k) => { const z = zs[k]; if (!src || !ok.includes(z) || Math.abs(Math.log(z.us / s0)) > Math.log(1.15)) return src; const R = fcGrays(src, gf[k]);
+    const c = document.createElement("canvas"); c.width = src.width; c.height = src.height; const W = src.width / z.us, H = src.height / z.us;
+    const x = z.cx / R.w2 * src.width - W / 2, y = z.cy / R.h2 * src.height - H / 2; c.getContext("2d").drawImage(src, x, y, W, H, 0, 0, c.width, c.height); return c; });
+  return { sf: out, zoom: +s0.toFixed(2) };
 }
 function fcZoomMatch(src, gold){
   const R = fcGrays(src, gold), { w2, h2, A2, B2 } = R;
@@ -4626,8 +4641,11 @@ function fcZoomMeasure(src, gold){
 }
 /* the zoom near an expected value (from the file, or an earlier estimate): a narrow search, so it's quick. Returns null
    when nothing there lines up, and the caller falls back to the full search. */
-function fcZoomNear(src, gold, list){
-  const R = fcGrays(src, gold), { w2, h2, A2, B2 } = R;
+function fcZoomNear(src, gold, list, norm){
+  /* a colour grade (paler, brighter, more contrast) raises every difference: a second try matches the source's brightness
+     and contrast to the golden frame's first */
+  if (norm === undefined){ const a = fcZoomNear(src, gold, list, false); return a || fcZoomNear(src, gold, list, true); }
+  const R = fcGrays(src, gold, norm === true), { w2, h2, A2, B2 } = R;
   const lo = Math.max(1, Math.min(...list) * 0.9), hi = Math.min(3.6, Math.max(...list) * 1.1);
   let z = fcZS(R, lo, hi, 0.8);
   if (lo <= 1.001){ const one = tsZErr(A2, B2, w2, h2, 1, w2 / 2, h2 / 2, 0.8); if (one <= z.e * 1.02) z = { s: 1, e: one, cx: w2 / 2, cy: h2 / 2 }; }
@@ -5312,7 +5330,12 @@ async function fcRun(){
       /* the Premiere project's scale (Motion x Transform), when the project folder has one: the zooms the XML leaves out */
       const PR = P && P.premiere, srcAt = (r, t) => r.s0 + (t - r.r0) * r.speed, prAt = (r, t) => pjPrScale(PR, r, srcAt(r, t));
       const prZ = r => { if (!PR) return false; return [r.r0 + 0.1, (r.r0 + r.r1) / 2, r.r1 - 0.1].some(t => { const x = prAt(r, t); return x && Math.abs(x.total - 100) >= 5; }); };
-      const zr = f.rows.filter(q => q.ci >= 0 && (xmlZ(q) || q.zoomFound || moved(q) || prZ(q)) && q.r1 - q.r0 >= 0.25);
+      /* an EDL doesn't record zoom; when this task's XML has the same shot (same clip, same place, same source moment) with a
+         scale, that scale is where to look first. The result still comes from the golden edit's frames, not from the XML. */
+      const xF = f.kind === "EDL" ? files.find(k => k.kind === "XML" && k.rows) : null;
+      const hintZ = r => { if (!xF) return null; const q = xF.rows.find(x => x.ci === r.ci && Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && Math.abs(x.s0 - r.s0) < 0.1);
+        return q && !q.kfT && Math.abs((q.sc0 || 100) - 100) >= 5 ? q.sc0 : null; };
+      const zr = f.rows.filter(q => q.ci >= 0 && (xmlZ(q) || q.zoomFound || moved(q) || prZ(q) || hintZ(q)) && q.r1 - q.r0 >= 0.25);
       for (const [zi, r] of zr.entries()){
         stepP("Checking zooms" + (files.length > 1 ? " (" + f.kind + ")" : ""), zi, zr.length);
         const pr = PR && prAt(r, (r.r0 + r.r1) / 2) ? true : false;
@@ -5338,10 +5361,12 @@ async function fcRun(){
         let cand = null;
         if (fv){ const [sw0, sh0] = f.size || [gf.vw, gf.vh], vw0 = sf.vw || sw0, vh0 = sf.vh || sh0, fl = Math.max(sw0 / vw0, sh0 / vh0), ft = Math.min(sw0 / vw0, sh0 / vh0);
           cand = fv.map(s => [1 / fl, ft / fl, 1].map(b => Math.max(1, s / 100 * b))); }
+        else if (hintZ(r)){ const [sw0, sh0] = xF.size || [gf.vw, gf.vh], vw0 = sf.vw || sw0, vh0 = sf.vh || sh0, fl = Math.max(sw0 / vw0, sh0 / vh0), ft = Math.min(sw0 / vw0, sh0 / vh0);
+          cand = ts.map(() => [1 / fl, ft / fl, 1].map(b => Math.max(1, hintZ(r) / 100 * b)).concat(r.zoomFound ? [r.zoomFound] : [])); }
         else if (r.zoomFound) cand = ts.map(() => [r.zoomFound]);
-        const meas = [];
+        const meas = []; let near = 0;
         for (let i = 0; i < ts.length; i++){ if (!gf[i] || !sf[i]){ meas.push(null); continue; }
-          const q = cand ? fcZoomNear(sf[i], gf[i], cand[i]) : null; if (q){ meas.push(q.s); continue; }
+          const q = cand ? fcZoomNear(sf[i], gf[i], cand[i]) : null; if (q){ meas.push(q.s); near++; continue; }
           const z = fcZoomMatch(sf[i], gf[i]); meas.push(Math.min(z.e, z.same) >= 8 ? null : fcZoomMeasure(sf[i], gf[i]).s);
           await fcYield(); }
         const it = { row: r, idx: r.idx, t0: r.r0, t1: r.r1, ts, meas, slow: !!(r.kfT && ts.length === 2), file: pr ? ts.map(t => prAt(r, t).total) : xmlZ(r) ? ts.map(scAt) : null, moved: moved(r),
@@ -5383,6 +5408,8 @@ async function fcRun(){
           if (r.inScaled && !r.shifted){ r.shifted = true; f.shots.scaled--; f.shots.ok++; }
           f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is the right footage."); continue;
         } else { it.ok = true; it.found = true; shift();
+          /* matched frame for frame at a zoom (every frame lined up in the narrow search): a doubt from the first look is settled */
+          if (near === ts.length && r.doubt){ const di = doubt.findIndex(d => d.r === r); if (di >= 0){ doubt.splice(di, 1); r.doubt = false; if (!r.shifted){ r.shifted = true; f.shots.zoomed = (f.shots.zoomed || 0) + 1; } } }
           const RV = pjRv(P, gdur), ri = RV && RV.items.find(x => Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && tsNormName(x.name) === tsNormName(r.clip || ""));
           if (ri && ri.fx) it.resolveFx = true; }
         it.meas = meas.map(m => +m.toFixed(2));
@@ -5471,8 +5498,9 @@ async function fcRun(){
       const rowsImg = [];
       for (const it of items){
         const r = it.r, ts = fcTs(r, it.f.trans), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
-        const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf = r.sf || fcFl(r, await fcGrab(clips[r.ci].url, ss, FW, FH, sig));
-        rowsImg.push({ id: it.id, gf, sf });
+        const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf0 = r.sf || fcFl(r, await fcGrab(clips[r.ci].url, ss, FW, FH, sig)), mv = fcMatchView(sf0, gf);
+        it.view = mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "";
+        rowsImg.push({ id: it.id, gf, sf: mv.sf });
       }
       const sheets = [];
       for (let p = 0; p < rowsImg.length; p += 3){
@@ -5489,7 +5517,7 @@ async function fcRun(){
           x.sf.forEach((f, k) => tag(f, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), "F" + (k + 1), "#ffa23a")); });
         sheets.push(c.toDataURL("image/jpeg", 0.85).split(",")[1]);
       }
-      const body = { duration: gdur, sheets, items: items.map(it => ({ id: it.id, kind: it.f.kind, t0: it.r.r0, t1: it.r.r1, clip: stem(clips[it.r.ci].name), s0: it.r.s0, s1: it.r.s1, speed: it.r.speed, found: fcPlain(it.r.found) })) };
+      const body = { duration: gdur, sheets, items: items.map(it => ({ id: it.id, kind: it.f.kind, t0: it.r.r0, t1: it.r.r1, clip: stem(clips[it.r.ci].name), s0: it.r.s0, s1: it.r.s1, speed: it.r.speed, found: fcPlain(it.r.found), view: it.view || "" })) };
       try {
         const res = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass }, body: JSON.stringify(body), signal: sig });
         if (res.status === 401){ tcPass = ""; fcPending = true; $("fcPw").hidden = false; throw Object.assign(new Error("Wrong password. Try again."), { pw: true }); }
@@ -5614,8 +5642,9 @@ async function fcRun(){
         if (cc.length && tcPass){ prog("Double-checking " + cc.length + " shot flag" + (cc.length === 1 ? "" : "s") + " with Claude");
           try { const rowsImg = [];
             for (const [q, c] of cc.entries()){ const r = c.iss.cf.r, ts = fcClear((look === 1 ? [0.25, 0.45, 0.7] : [0.18, 0.55, 0.82]).map(x => lerp([r.r0, r.r1], x)), r, c.f.trans);
-              const gf = [], sf = []; for (const t of ts){ gf.push(await g1(v.gold.url, t, look)); sf.push(fcFl(r, [await g1(clips[r.ci].url, r.s0 + (t - r.r0) * r.speed, look)])[0]); }
-              rowsImg.push({ id: q + 1, gf, sf }); }
+              const gf = [], sf0 = []; for (const t of ts){ gf.push(await g1(v.gold.url, t, look)); sf0.push(fcFl(r, [await g1(clips[r.ci].url, r.s0 + (t - r.r0) * r.speed, look)])[0]); }
+              const mv = fcMatchView(sf0, gf); c.view = mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "";
+              rowsImg.push({ id: q + 1, gf, sf: mv.sf }); }
             const sheets = [];
             for (let p = 0; p < rowsImg.length; p += 3){
               const part = rowsImg.slice(p, p + 3), all = part.flatMap(x => x.gf.concat(x.sf)).filter(Boolean), fw = Math.max(...all.map(c => c.width)), fh = Math.max(...all.map(c => c.height));
@@ -5627,7 +5656,7 @@ async function fcRun(){
                   g.fillStyle = "rgba(0,0,0,.75)"; g.fillRect(x0 + 3, y + 25, 34, 20); g.fillStyle = col; g.font = "bold 14px sans-serif"; g.fillText(lab, x0 + 7, y + 40); g.font = "bold 15px sans-serif"; };
                 x.gf.forEach((fr, k) => tag(fr, 70 + k * (fw + 6), "G" + (k + 1), "#5be37a")); x.sf.forEach((fr, k) => tag(fr, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), "F" + (k + 1), "#ffa23a")); });
               sheets.push(cv.toDataURL("image/jpeg", 0.85).split(",")[1]); }
-            const by = await ask({ duration: gdur, sheets, items: cc.map((c, q) => { const r = c.iss.cf.r; return { id: q + 1, kind: c.f.kind, t0: r.r0, t1: r.r1, clip: stem(clips[r.ci].name), s0: r.s0, s1: r.s1, speed: r.speed, found: fcPlain(r.found) }; }) });
+            const by = await ask({ duration: gdur, sheets, items: cc.map((c, q) => { const r = c.iss.cf.r; return { id: q + 1, kind: c.f.kind, t0: r.r0, t1: r.r1, clip: stem(clips[r.ci].name), s0: r.s0, s1: r.s1, speed: r.speed, found: fcPlain(r.found), view: c.view || "" }; }) });
             cc.forEach((c, q) => { const x = by[q + 1], vd = x && x.verdict; c.v.push(vd === "mismatch" ? true : vd === "match" ? false : null); });
           } catch (e) { if (e.name === "AbortError") throw e; cc.forEach(c => c.v.push(null)); } }
       }
