@@ -3141,11 +3141,15 @@ function tsParseXML(text){
   };
   const top = (x0, x1) => [x0, x1]; top.track = 0;
   readTracks(seq, top, 0);
+  const audioAll = [];                                                       /* every audio clip: shows whether the clips' own sound is used at all */
+  seq.querySelectorAll(":scope > media > audio > track").forEach(tr => { if (/false/i.test(txt(tr, "enabled"))) return;
+    [...tr.children].filter(c => c.tagName === "clipitem").forEach(c => { if (/false/i.test(txt(c, "enabled"))) return; const f = kid(c, "file"), n = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
+      const st = +txt(c, "start"), en = +txt(c, "end"); if (en > st) audioAll.push({ r0: st / fps, r1: en / fps, name: (n || "").trim() }); }); });
   const audio = [];                                                          /* audio-only files (music, sound effects) on the audio tracks */
   seq.querySelectorAll("media > audio > track > clipitem").forEach(c => { const f = kid(c, "file"), n = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
     const st = +txt(c, "start"), en = +txt(c, "end"); if (/\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(n || "") && en > st) audio.push({ r0: st / fps, r1: en / fps, name: n, s: (+txt(c, "in") || 0) / fps }); });
   const scx = seq.querySelector(":scope > media > video > format > samplecharacteristics"), size = scx && +txt(scx, "width") > 0 ? [+txt(scx, "width"), +txt(scx, "height")] : null;
-  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size }, "xmeml");
+  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size, audioAll }, "xmeml");
 }
 /* both XML formats: at any moment the highest footage track is what's on screen; scale keyframes become slow zooms */
 function tsFlattenEdits(P, kind){
@@ -3194,7 +3198,7 @@ function tsFlattenEdits(P, kind){
   /* which shots each transition joins */
   const trans = (P.transitions || []).map(t => { const mid = (t.r0 + t.r1) / 2, a = out.filter(e => e.r0 < mid - 1e-6).pop(), b = out.find(e => e.r0 >= mid - 1e-6 - (t.r1 - t.r0) / 2 && e.r0 > (a ? a.r0 : -1));
     return { ...t, from: a ? a.clip : "black", to: b ? b.clip : "black" }; });
-  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans, overlays: ovOut, size: P.size || null };
+  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans, overlays: ovOut, size: P.size || null, audioAll: P.audioAll || null };
 }
 /* EDL / XML files often arrive zipped. A small zip reader using the browser's built-in deflate decoder (no library):
    returns the text files inside, skipping folders and macOS "__MACOSX" extras. */
@@ -4623,7 +4627,19 @@ async function fcRun(){
     if (!scan.decoded || !scan.diffs || !scan.dtimes || !scan.dtimes.length || !scan.info){ prog("Scanning the golden edit again"); scan = await scanOnce(); }
     if (!scan.decoded || !scan.diffs || !scan.dtimes || !scan.dtimes.length || !scan.info) throw new Error("The golden edit couldn't be decoded in this browser" + (scan.reason ? " (" + scan.reason + ")" : ""));
     const info = scan.info, gfps = info.fps || 30, gdur = info.duration, D = scan.diffs, DT = scan.dtimes;
-    const rot = (info.rotation || 0) % 180 !== 0, aspect = rot ? info.height / info.width : info.width / info.height;
+    const rot = (info.rotation || 0) % 180 !== 0; let aspect = rot ? info.height / info.width : info.width / info.height;
+    /* a tall video placed in a wide frame (black bars at the sides), or the other way round: the comparisons use the
+       picture inside the bars. Bars are columns / rows that stay black in every sampled frame. */
+    let bars = null;
+    try {
+      const fr = []; for (const t of [0.15, 0.3, 0.45, 0.6, 0.75, 0.9].map(f => f * gdur)) fr.push((await fcGrabFull(v.gold.url, t, sig, 240)).c);
+      const W = fr[0].width, H = fr[0].height, colMax = new Float32Array(W), rowMax = new Float32Array(H);
+      fr.forEach(c => { const d = c.getContext("2d").getImageData(0, 0, W, H).data; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++){ const i = (y * W + x) * 4, l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; if (l > colMax[x]) colMax[x] = l; if (l > rowMax[y]) rowMax[y] = l; } });
+      const span = a => { let s = 0, e = a.length - 1; while (s < e && a[s] < 22) s++; while (e > s && a[e] < 22) e--; return [s, e + 1]; };
+      const [x0, x1] = span(colMax), [y0, y1] = span(rowMax), aw = x1 - x0, ah = y1 - y0;
+      const centred = Math.abs(x0 - (W - x1)) <= 0.03 * W + 1 && Math.abs(y0 - (H - y1)) <= 0.03 * H + 1;
+      if (centred && (aw < 0.92 * W || ah < 0.92 * H) && aw > 0.2 * W && ah > 0.2 * H){ bars = { side: aw < 0.92 * W, aspect: aw / ah }; aspect = aw / ah; }
+    } catch (e) { if (e.name === "AbortError") throw e; }
     prog("Matching to source clips: reading the golden edit");
     const G = await tsFingerprintRetry(goldBlob, sig, aspect, 10, p => prog("Matching to source clips: reading the golden edit " + Math.round(p * 100) + "%"));
     prog("Reading the golden edit's sound");
@@ -4794,10 +4810,15 @@ async function fcRun(){
          the clip is searched for where that sound really is. Flagged only when it clearly matches somewhere else
          (voiceover or music over a shot just means the sound can't be used there). */
       res.audio = { ok: 0, off: 0, na: 0 };
+      /* the file's audio tracks: when they hold only other sound (music) at a shot, the clip's own sound isn't in the edit there */
+      const aList = meta.audioAll || (kind === "EDL" ? events.filter(e => e.audio && e.video === false).map(e => ({ r0: e.r0, r1: e.r1, name: e.clip || "" })) : null);
+      const clipNames = new Set(clips.map(c => tsNormName(c.name)));
+      const noClipSound = r => !!(aList && aList.length) && !aList.some(a => a.r1 > r.r0 + 0.05 && a.r0 < r.r1 - 0.05 && clipNames.has(tsNormName(a.name)));
       if (GB) rows.forEach(r => {
         if (r.ci < 0 || r.doubt || !SB[r.ci] || !(r.speed >= 0.3 && r.speed <= 3) || r.r1 - r.r0 < 1.2){ res.audio.na++; return; }
         /* where the project's music clearly is the soundtrack, the clip's own sound isn't there to compare */
         if (musicRes.some(m => m.found && m.score > 0.45 && Math.min(r.r1, m.off + m.dur) - Math.max(r.r0, m.off) > 0.25 * (r.r1 - r.r0))){ res.audio.na++; return; }
+        if (noClipSound(r)){ res.audio.na++; return; }
         const S = SB[r.ci], a = Math.ceil((r.r0 + 0.25) * 20), b = Math.floor((r.r1 - 0.25) * 20);
         const corr = off => { const gv = [], sv = [];
           for (let f = a; f < b && f < GB.n; f++){ const s = Math.round((r.s0 + off + (f / 20 - r.r0) * r.speed) * 20); if (s < 0 || s >= S.n) continue; gv.push(GB.v[f * 7 + 6]); sv.push(S.v[s * 7 + 6]); }
@@ -4867,7 +4888,7 @@ async function fcRun(){
          pinned at the shot's middle. The file's speed has to fit clearly best; a clearly better other speed is flagged. */
       res.speed = { changed: 0, ok: 0, bad: 0, unsure: 0, list: [] };
       const sndSpeed = (r, sp) => {
-        if (!GB || !SB[r.ci] || r.r1 - r.r0 < 1.2) return { v: null };
+        if (!GB || !SB[r.ci] || r.r1 - r.r0 < 1.2 || noClipSound(r)) return { v: null };
         if (musicRes.some(m => m.found && m.score > 0.45 && Math.min(r.r1, m.off + m.dur) - Math.max(r.r0, m.off) > 0.25 * (r.r1 - r.r0))) return { v: null };
         const Sb = SB[r.ci], a = Math.ceil((r.r0 + 0.2) * 20), b = Math.floor((r.r1 - 0.2) * 20), mid = (r.r0 + r.r1) / 2, sm = r.s0 + (mid - r.r0) * r.speed, dir = r.speed < 0 ? -1 : 1;
         const gv = []; for (let f = a; f < b && f < GB.n; f++) gv.push(GB.v[f * 7 + 6]);
@@ -4924,6 +4945,7 @@ async function fcRun(){
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
     files.forEach(f => { delete f.doubt; });
+    if (bars) warn.push("the golden edit has black bars " + (bars.side ? "at the sides" : "above and below") + " (a " + (bars.aspect < 1 ? "tall" : "wide") + " video placed in a " + (bars.aspect < 1 ? "wide" : "tall") + " frame), so only the picture inside them was compared");
     return { files, warn, gdur, aspect, srcDur: srcs.map(s => s ? s.dur : 0), musicRes };
     };
     let M;
@@ -5227,10 +5249,10 @@ async function fcRun(){
     } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the zooms stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
     /* on-screen text the files list (XML titles, captions): Claude reads it in the golden edit's frames */
     const textItems = [];
-    files.forEach(f => (f.fx || []).forEach(x => { if (x.type === "title" && x.o && x.o.text) textItems.push({ t0: x.t0, t1: x.t1, text: x.o.text, from: f.kind, x }); }));
+    files.forEach(f => (f.fx || []).forEach(x => { if (x.type === "title" && x.o) textItems.push({ t0: x.t0, t1: x.t1, text: x.o.text || "", from: f.kind, x }); }));
     if (caps) caps.list.forEach(c => { if (c.text) textItems.push({ t0: c.t0, t1: c.t1, text: c.text, from: "captions", c }); });
     /* the same text at the same time in two files is read once */
-    const tKey = it => it.t0.toFixed(2) + "|" + it.text.toLowerCase().replace(/\W+/g, ""), tUniq = [...new Map(textItems.map(it => [tKey(it), it])).values()].slice(0, 72);
+    const tKey = it => it.t0.toFixed(2) + "|" + (it.text || "?").toLowerCase().replace(/\W+/g, ""), tUniq = [...new Map(textItems.map(it => [tKey(it), it])).values()].slice(0, 72);
     if ((doubt.length || tUniq.length) && !tcPass){ fcPending = true; $("fcPw").hidden = false; $("fcPwIn").focus();
       throw Object.assign(new Error("Enter the check password so Claude can " + [doubt.length ? "look at " + doubt.length + " doubtful shot" + (doubt.length === 1 ? "" : "s") : "", tUniq.length ? "read " + tUniq.length + " piece" + (tUniq.length === 1 ? "" : "s") + " of on-screen text" : ""].filter(Boolean).join(" and ") + "."), { pw: true }); }
     let textMeta = null;
@@ -5259,6 +5281,9 @@ async function fcRun(){
     textItems.forEach(it => {
       const q = it.cl; if (!q || q.verdict === "unclear") return;
       const target = it.x || it.c; target.cl = q; target.ok = q.verdict === "shown";
+      /* the file left the words out: any text on screen there counts, and what it says is reported */
+      if (it.x && !it.text && (q.verdict === "shown" || q.verdict === "different")){ target.ok = true; it.x.label = "text \u201c" + q.seen_text + "\u201d"; delete it.x.later;
+        const f = files.find(F => (F.fx || []).includes(it.x)); f.notes.push(fcGR(it.t0, it.t1) + ": text is on screen, reading \u201c" + q.seen_text + "\u201d (the " + f.kind + " doesn't include the words)."); return; }
       if (it.x){ const f = files.find(F => (F.fx || []).includes(it.x)); delete it.x.later;
         if (q.verdict === "different") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text doesn't match", text: "The " + f.kind + " puts text \u201c" + it.text + "\u201d on top at " + fcGR(it.t0, it.t1) + ", but the golden edit shows \u201c" + q.seen_text + "\u201d there." });
         if (q.verdict === "missing") f.issues.push({ t: it.t0, type: "title", sev: "high", label: "Text not in the edit", text: "The " + f.kind + " puts text \u201c" + it.text + "\u201d on top at " + fcGR(it.t0, it.t1) + ", but there's no text on screen in the golden edit there." }); }
@@ -5353,7 +5378,7 @@ function fcProjCard(J, li){
     + (J.notes.length ? '<details class="csmeta"><summary>Notes in the folder (' + J.notes.length + ")</summary><ul>" + J.notes.map(n => "<li><b>" + esc(n.name) + ":</b> " + esc(n.text) + "</li>").join("") + "</ul></details>" : "") + "</div>";
 }
 /* notes split in two: what's worth a look first, and the confirmations (shots, zooms and effects that check out) */
-const FC_OK_NOTE = /is the right footage\.$|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
+const FC_OK_NOTE = /is the right footage\.$|text is on screen, reading|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
 function fcNotesHtml(notes){
   const ok = notes.filter(n => FC_OK_NOTE.test(fcPlain(n))), look = notes.filter(n => !ok.includes(n)), li = n => "<li>" + fcLinks(esc(n)) + "</li>";
   return (look.length ? '<details class="csmeta"><summary>Notes (' + look.length + ")</summary><ul>" + look.map(li).join("") + "</ul></details>" : "")
