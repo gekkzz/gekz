@@ -4801,7 +4801,9 @@ async function fcRun(){
         const c0 = corr(0); if (c0 == null){ res.audio.na++; return; }
         if (c0 >= 0.5){ res.audio.ok++; return; }
         let best = null; for (let off = -15; off <= 15; off += 0.05){ if (Math.abs(off) < 0.2) continue; const c = corr(off); if (c != null && (!best || c > best.c)) best = { off, c }; }
-        if (best && best.c >= 0.75 && best.c - c0 >= 0.35){ res.audio.off++; r.audioOff = best.off;
+        /* a short shot's loudness pattern can line up with some other moment by chance (a voiceover or music over it,
+           say): flagged only on 1.8 s or more of sound with a clear, strong match */
+        if (best && best.c >= 0.8 && best.c - c0 >= 0.35 && r.r1 - r.r0 >= 1.8){ res.audio.off++; r.audioOff = best.off;
           issue({ t: r.r0, type: "audio", sev: "high", label: "Wrong moment (sound)", text: "Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + "): the file says " + stem(clips[r.ci].name) + " from " + fcFmt(r.s0) + ", but what's heard in the golden edit there is in the clip " + Math.abs(best.off).toFixed(2) + " s " + (best.off > 0 ? "later" : "earlier") + ", from " + fcFmt(r.s0 + best.off) + "." });
           if (r.status === "consistent" || r.status === "confirmed"){ if (r.status === "consistent") res.shots.still--; else res.shots.ok--; res.shots.bad++; } }
         else res.audio.na++;
@@ -4820,6 +4822,20 @@ async function fcRun(){
         let best = null; const others = rows.slice(1).map(q => fIdx(q.r0)).filter(q => q !== j);
         for (let k = -15; k <= 15; k++){ if (Math.abs(k) <= 1 || others.some(q => Math.abs(q - (j + k)) <= 2) || !clean(j + k)) continue;   /* never another of the file's own cuts */
           const x = peak(j + k), r = x.d / x.hi; if (!best || r > best.r) best = { k, r }; }
+        /* before calling the cut late or early: the frames between the file's cut and the golden edit's apparent one must
+           look like the shot the golden edit says they belong to. Fast motion right after a cut (a spoon, a hand) can look
+           like a second cut; then those frames match the file's next shot, and the file is right. */
+        if (best && A.ci >= 0 && B.ci >= 0 && srcs[A.ci] && srcs[B.ci]){
+          const ta = Math.min(B.r0, DT[j + best.k]), tb = Math.max(B.r0, DT[j + best.k]);
+          let ks = []; for (let q = 0; q < G.count; q++) if (G.times[q] > ta + 0.01 && G.times[q] < tb - 0.01) ks.push(q);
+          if (!ks.length){ const q = tsNear(G.times, (ta + tb) / 2); if (Math.abs(G.times[q] - (ta + tb) / 2) < 0.06) ks = [q]; }
+          if (ks.length){
+            const dA = ks.reduce((s, q) => s + tsNearMin(G, q, srcs[A.ci], A.s0 + (G.times[q] - A.r0) * A.speed), 0) / ks.length;
+            const dB = ks.reduce((s, q) => s + tsNearMin(G, q, srcs[B.ci], B.s0 + (G.times[q] - B.r0) * B.speed), 0) / ks.length;
+            const fileRight = best.k > 0 ? dB < 0.7 * dA : dA < 0.7 * dB;             /* k > 0: the golden edit would still be on shot A there */
+            if (fileRight){ res.cuts.exact++; continue; }
+          }
+        }
         if (best){ res.cuts.off++; const fr = best.k;
           issue({ t: B.r0, type: "cut", sev: "high", label: "Cut point off", text: "The file cuts to shot " + B.idx + " at " + fcG(B.r0) + ", but the golden edit cuts " + Math.abs(fr) + " frame" + (Math.abs(fr) === 1 ? "" : "s") + " " + (fr > 0 ? "later" : "earlier") + " (" + fcG(DT[j + fr]) + "), so shot " + (fr > 0 ? A.idx : B.idx) + " is " + (Math.abs(fr) / gfps).toFixed(2) + " s longer in the golden edit." }); }
         else res.cuts.hidden++;                                                /* the two sides look alike (a static shot): fine as long as nothing says otherwise */
@@ -5169,6 +5185,10 @@ async function fcRun(){
              crop the XML doesn't carry), so it's noted rather than flagged. Less zoom than the file says can't be explained that way. */
           if (!b && it.file.every((s, i) => meas[i] > Math.max(1, s / 100 * bases[0]) * 1.08)){ it.ok = true; it.more = true; }
           if (it.ok) shift();
+        } else if (meas.every(x => x < 1.04)){
+          /* measured as not really zoomed: just the right footage (the first look had been unsure) */
+          if (r.inScaled && !r.shifted){ r.shifted = true; f.shots.scaled--; f.shots.ok++; }
+          f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is the right footage."); continue;
         } else { it.ok = true; it.found = true; shift(); }
         it.meas = meas.map(m => +m.toFixed(2));
         if (!it.file && meas.length === 2 && Math.abs(Math.log(meas[1] / meas[0])) >= Math.log(1.05)) it.slow = true;
