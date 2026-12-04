@@ -3563,10 +3563,15 @@ function tsFine(a, ai, b, bi, N){            /* mean of the best 75% of |differe
 function tsNearMin(G, k, S, t){ const j = tsNear(S.times, t); let m = Infinity; for (let q = Math.max(0, j - 1); q <= Math.min(S.count - 1, j + 1); q++) m = Math.min(m, tsFine(G.nf, k, S.nf, q, G.N)); return m; }
 const tsNear = (times, t) => { let lo = 0, hi = times.length - 1; if (t <= times[0]) return 0; if (t >= times[hi]) return hi;
   while (hi - lo > 1){ const m = (lo + hi) >> 1; if (times[m] < t) lo = m; else hi = m; } return t - times[lo] < times[hi] - t ? lo : hi; };
+/* the browser's video decoder occasionally gives up partway on a large clip; one more try usually works */
+async function tsFingerprintRetry(blob, sig, aspect, fps, onPct){
+  try { return await tsFingerprint(blob, sig, aspect, fps, onPct); }
+  catch (e) { if (e.name === "AbortError") throw e; return tsFingerprint(blob, sig, aspect, fps, onPct); }
+}
 async function tsFingerprint(blob, sig, aspect, fps, onPct){
   const h = Math.max(16, Math.round(TS_FP_W / aspect));
   const r = await csWorker(blob, sig, m => { if (m.progress != null) onPct(m.progress); }, { full: true, fp: { w: TS_FP_W, h, fps, aspect } });
-  if (!r.decoded || !r.fp) throw new Error(r.reason || "this browser can't decode it");
+  if (!r.decoded || !r.fp || !r.times || !r.times.length) throw new Error(r.reason || "this browser can't decode it");
   const count = r.times.length, N = r.w * r.h, nf = tsNormFP(r.fp, N, count);
   return { nf, co: tsCoarse(nf, r.w, r.h, count), times: r.times, count, N, w: r.w, h: r.h, dur: r.info.duration };
 }
@@ -4605,12 +4610,15 @@ async function fcRun(){
     /* the golden edit: its frame rate, length and a change value for every frame, plus small fingerprints */
     prog("Reading the golden edit");
     const goldBlob = new Blob([await tsBytes(v.gold.url, sig, () => {})]);
-    const scan = await csWorker(goldBlob, sig, m => { if (m.progress != null) prog("Scanning the golden edit frame by frame " + Math.round(m.progress * 100) + "%"); }, { full: true, thumbW: 48, maxCands: 1, diffs: true });
-    if (!scan.decoded || !scan.diffs) throw new Error("The golden edit couldn't be decoded in this browser" + (scan.reason ? " (" + scan.reason + ")" : ""));
+    /* the decoder occasionally returns an incomplete scan (no frame times); one more try usually works */
+    const scanOnce = () => csWorker(goldBlob, sig, m => { if (m.progress != null) prog("Scanning the golden edit frame by frame " + Math.round(m.progress * 100) + "%"); }, { full: true, thumbW: 48, maxCands: 1, diffs: true });
+    let scan = await scanOnce();
+    if (!scan.decoded || !scan.diffs || !scan.dtimes || !scan.dtimes.length || !scan.info){ prog("Scanning the golden edit again"); scan = await scanOnce(); }
+    if (!scan.decoded || !scan.diffs || !scan.dtimes || !scan.dtimes.length || !scan.info) throw new Error("The golden edit couldn't be decoded in this browser" + (scan.reason ? " (" + scan.reason + ")" : ""));
     const info = scan.info, gfps = info.fps || 30, gdur = info.duration, D = scan.diffs, DT = scan.dtimes;
     const rot = (info.rotation || 0) % 180 !== 0, aspect = rot ? info.height / info.width : info.width / info.height;
     prog("Matching to source clips: reading the golden edit");
-    const G = await tsFingerprint(goldBlob, sig, aspect, 10, p => prog("Matching to source clips: reading the golden edit " + Math.round(p * 100) + "%"));
+    const G = await tsFingerprintRetry(goldBlob, sig, aspect, 10, p => prog("Matching to source clips: reading the golden edit " + Math.round(p * 100) + "%"));
     prog("Reading the golden edit's sound");
     let GB = null; try { GB = tsBands(await tsDecode16k(await goldBlob.arrayBuffer(), gdur + 1)); }
       catch (e) { if (e.name === "AbortError") throw e; }
@@ -4635,7 +4643,7 @@ async function fcRun(){
     await Promise.all(Array.from({ length: pool }, async () => {
       while (next < clips.length){
         const ci = next++, c = clips[ci];
-        try { const bytes = await tsBytes(c.url, sig, () => {}); srcs[ci] = await tsFingerprint(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
+        try { const bytes = await tsBytes(c.url, sig, () => {}); srcs[ci] = await tsFingerprintRetry(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
           if (GB && bytes.byteLength < 6e8){ try { SB[ci] = tsBands(await tsDecode16k(bytes, srcs[ci].dur + 1)); } catch (e) { if (e.name === "AbortError") throw e; } } }
         catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + (e.message || e) + ")"); }
         pct[ci] = 1; show();
@@ -4906,6 +4914,8 @@ async function fcRun(){
     /* Claude looks at the doubtful shots: golden-edit frames next to the file's source frames */
     const doubt = []; files.forEach(f => f.rows.filter(r => r.doubt).forEach(r => doubt.push({ f, r })));
     let claude = null;
+    /* each step is kept separate: a problem in one is reported and the rest of the check still runs */
+    try {
     /* short shots (outside speed ramps): one exact frame from the middle of the shot against the file's source frame */
     /* The golden frame is compared with the source frame the file names AND with source frames half a second and a second
        either side: the named frame has to be clearly the closest. (Footage often looks alike from one second to the
@@ -4940,6 +4950,9 @@ async function fcRun(){
     files.forEach(f => { const left = f.rows.filter(q => q.short); if (left.length) f.notes.push("Couldn't read the frames to check " + left.map(q => "shot " + q.idx + " (" + fcGR(q.r0, q.r1) + ", " + (q.r1 - q.r0).toFixed(2) + " s)").join(", ") + "; their cut points are still checked."); });
     files.forEach(f => { if (f.shortOk) f.notes.push(f.shortOk + " very short shot" + (f.shortOk === 1 ? " was" : "s were") + " checked on an exact frame and match" + (f.shortOk === 1 ? "es" : "") + " the moment the file names.");
       if (f.shortStill) f.notes.push(f.shortStill + " very short shot" + (f.shortStill === 1 ? " was" : "s were") + " checked on an exact frame: the footage matches, but it barely changes there, so the exact moment can't be pinned down."); });
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the very short shots stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
+    /* each step is kept separate: a problem in one is reported and the rest of the check still runs */
+    try {
     /* transitions (dissolves, wipes, fades): the golden edit's frames just before, in the middle of and just after each one */
     const trN = files.reduce((a, f) => a + (f.trans || []).length, 0); let trI = 0;
     for (const f of files) for (const t of (f.trans || [])){
@@ -4963,6 +4976,9 @@ async function fcRun(){
       if (t.seen === false) f.issues.push({ t: t.r0, type: "trans", sev: "high", label: "Transition not in the edit", text: "The " + f.kind + " has a " + what + " at " + fcGR(t.r0, t.r1) + ", but " + t.how + "." });
       else if (t.seen === null) f.notes.push("The " + what + " at " + fcGR(t.r0, t.r1) + " couldn't be confirmed in the golden edit: " + t.how + ".");
     }
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the transitions stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
+    /* each step is kept separate: a problem in one is reported and the rest of the check still runs */
+    try {
     /* effects: generated pictures, text, picture-in-picture and images are looked for in the golden edit's frames;
        mirrored, reversed and moved shots were settled by the measurements above */
     let goldDims = null;
@@ -5029,6 +5045,9 @@ async function fcRun(){
         x.label = (x.pos ? "reframed (" + (Math.abs(x.sc - 100) >= 2 ? "zoomed to " + Math.round(x.sc) + "% and " : "") + "shifted" + (dir ? " " + dir : "") + (x.kf ? ")" : ", held still for the whole shot)") : "") + (x.rot && Math.abs(x.rot) > 1 ? (x.pos ? ", " : "") + "rotated " + Math.round(x.rot) + "\u00b0" : "");
         if (x.rot && Math.abs(x.rot) > 3) f.notes.push(sh + " is " + x.label + " in the " + f.kind + ": compared by its cut points rather than frame for frame."); }   /* the rest are checked with the zooms below */
     }
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the effects stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
+    /* each step is kept separate: a problem in one is reported and the rest of the check still runs */
+    try {
     /* first, without Claude: grab the golden edit's frames and the file's source frames for each doubtful shot and
        compare them allowing a zoom; a match means the file is right and the shot was zoomed in the edit (EDLs never
        record zooms, and an XML may not when the zoom came from another effect) */
@@ -5059,9 +5078,13 @@ async function fcRun(){
         doubt.splice(doubt.indexOf(d), 1);
       }
     }
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the doubtful shots stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
+    let caps = null;
+    /* each step is kept separate: a problem in one is reported and the rest of the check still runs */
+    try {
     /* captions from the project's .srt: is text on screen during each cue? Checked like titles: the golden frame against
        the source frame under it (shots from the XML if there is one, else the EDL) */
-    const caps = P && P.srt ? { name: P.srt.name, list: [] } : null;
+    caps = P && P.srt ? { name: P.srt.name, list: [] } : null;
     if (caps){
       const base = files.find(f => f.kind === "XML") || files[0];
       const cues = P.srt.cues.slice(0, 40);
@@ -5083,6 +5106,9 @@ async function fcRun(){
         it.ok = yes >= Math.max(1, Math.ceil(seen.length / 2)) ? true : seen.length && no === seen.length ? false : null;
       }
     }
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the captions stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
+    /* each step is kept separate: a problem in one is reported and the rest of the check still runs */
+    try {
     /* zoom: every shot the file zooms (scale, slow zoom keyframes) and every shot found zoomed in the edit. The golden
        frame is matched against the source frame at the zoom that fits best, and that zoom is compared with the file's. */
     let gDims = null; const zGrabs = new Map();
@@ -5168,6 +5194,7 @@ async function fcRun(){
       });
       delete f._zg;
     }
+    } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the zooms stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
     /* on-screen text the files list (XML titles, captions): Claude reads it in the golden edit's frames */
     const textItems = [];
     files.forEach(f => (f.fx || []).forEach(x => { if (x.type === "title" && x.o && x.o.text) textItems.push({ t0: x.t0, t1: x.t1, text: x.o.text, from: f.kind, x }); }));
@@ -5267,7 +5294,9 @@ async function fcRun(){
   } catch (e) {
     if (e.name === "AbortError"){ if (mine()) fcStat("Stopped."); }
     else if (e.pw){ if (mine()) fcStat(e.message, true); }
-    else if (mine()) fcStat((e.message || String(e)), true);
+    else { console.error(e);   /* where it happened, so a report of the message is enough to find it */
+      const at = ((e.stack || "").split("\n").find(l => /at \w/.test(l)) || "").trim().replace(/^at /, "").replace(/\s*\(.*$/, "");
+      if (mine()) fcStat((e.message || String(e)) + (at ? " [in " + at + "]" : "") + ". Press Check Files again; if it keeps happening, send a screenshot of this message.", true); }
   } finally {
     fcPoolClose();
     fcBusy = false; fcCtl = null; $("fcRun").disabled = false; $("fcStop").hidden = true;
