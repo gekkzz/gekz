@@ -3048,10 +3048,10 @@ function tsParseFCPXML(doc){
   kids(spine).forEach(el => { const off = T(el.getAttribute("offset")); if (off != null) visit(el, off - tc0, 0); });
   return { items, titles, fps, audio, transitions, size: fsize[seq.getAttribute("format")] || null };
 }
-function tsParseXML(text){
+function tsParseXML(text, hidden){
   const doc = new DOMParser().parseFromString(String(text || ""), "application/xml");
   if (doc.querySelector("parsererror")) return { events: [], zooms: [], fps: 30, error: "not readable XML" };
-  if (doc.documentElement && doc.documentElement.tagName === "fcpxml") return tsFlattenEdits(tsParseFCPXML(doc), "fcpxml");
+  if (doc.documentElement && doc.documentElement.tagName === "fcpxml") return tsFlattenEdits(tsParseFCPXML(doc), "fcpxml", hidden);
   const seq = doc.querySelector("sequence"); if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the XML" };
   const kid = (el, name) => el && [...el.children].find(c => c.tagName === name);
   const txt = (el, name) => { const c = kid(el, name); return c ? c.textContent.trim() : ""; };
@@ -3159,12 +3159,15 @@ function tsParseXML(text){
   seq.querySelectorAll("media > audio > track > clipitem").forEach(c => { const f = kid(c, "file"), n = (f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name");
     const st = +txt(c, "start"), en = +txt(c, "end"); if (/\.(wav|mp3|aif|aiff|m4a|aac|flac|ogg|caf)$/i.test(n || "") && en > st) audio.push({ r0: st / fps, r1: en / fps, name: n, s: (+txt(c, "in") || 0) / fps }); });
   const scx = seq.querySelector(":scope > media > video > format > samplecharacteristics"), size = scx && +txt(scx, "width") > 0 ? [+txt(scx, "width"), +txt(scx, "height")] : null;
-  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size, audioAll }, "xmeml");
+  return tsFlattenEdits({ items, titles: [], fps, title: txt(seq, "name"), audio, transitions, size, audioAll }, "xmeml", hidden);
 }
 /* both XML formats: at any moment the highest footage track is what's on screen; scale keyframes become slow zooms */
-function tsFlattenEdits(P, kind){
+function tsFlattenEdits(P, kind, hidden){
   if (P.error) return { events: [], zooms: [], fps: P.fps || 30, error: P.error };
-  const fps = P.fps, all = P.items.map(x => ({ kind: "footage", ...x })).filter(x => x.kind === "footage" || !/adjustment|transparent/i.test(x.clip || ""));   /* adjustment layers change the look, they aren't pictures */
+  const fps = P.fps, hid = [];
+  /* clips the project shows on a switched-off video track: heard (a voiceover, say) but not seen. Exports don't record that the track is off. */
+  const all = P.items.map(x => ({ kind: "footage", ...x })).filter(x => x.kind === "footage" || !/adjustment|transparent/i.test(x.clip || ""))   /* adjustment layers change the look, they aren't pictures */
+    .filter(x => { const h = (x.track || 0) > 0 && x.kind === "footage" && (hidden || []).some(q => tsNormName(q.name) === tsNormName(x.clip) && x.r0 >= q.r0 - 0.06 && x.r1 <= q.r1 + 0.06); if (h) hid.push(x); return !h; });
   /* what fills the screen: the highest footage, still or solid on the timeline that covers the frame. Anything above it
      that's smaller or moved off-centre (picture-in-picture, a logo, a sticker) and every title is an overlay on top. */
   const covers = x => x.kind !== "title" && x.kind !== "graphic" && Math.min(x.sc0 || 100, x.sc1 || 100) >= 95 && !(x.pos && (Math.abs(x.pos.x) > 0.05 || Math.abs(x.pos.y) > 0.05));
@@ -3176,16 +3179,22 @@ function tsFlattenEdits(P, kind){
     if (top) here.filter(x => x !== top && x.track > top.track).forEach(x => ovl.push({ src: x, r0: a, r1: b }));
     all.filter(x => x.kind === "title" && x.r0 <= mid && x.r1 > mid).forEach(x => ovl.push({ src: x, r0: a, r1: b }));
     if (!top) continue;
+    /* footage on an upper track also keeps what's under it: if the golden edit shows that instead, the upper track was switched off */
+    const below = top.track > 0 && top.kind === "footage" ? here.find(x => x !== top && x.track < top.track && covers(x)) : null;
+    const addU = e => { if (!below) return; const l = e.unders[e.unders.length - 1]; if (l && l.src === below && Math.abs(l.r1 - a) < 1e-6) l.r1 = b; else e.unders.push({ src: below, r0: a, r1: b }); };
     const last = events[events.length - 1];
-    if (last && last.src === top && Math.abs(last.r1 - a) < 1e-6){ last.r1 = b; continue; }
-    events.push({ src: top, r0: a, r1: b });
+    if (last && last.src === top && Math.abs(last.r1 - a) < 1e-6){ last.r1 = b; addU(last); continue; }
+    const ne = { src: top, r0: a, r1: b, unders: [] }; addU(ne); events.push(ne);
   }
   const look = x => ({ flipH: !!x.flipH, flipV: !!x.flipV, rot: x.rot || 0, pos: x.pos || null });
-  const out = events.map(e => { const x = e.src, k = x.speed || 0, foot = x.kind === "footage";
+  const mk = (x, r0, r1) => mk1({ src: x, r0, r1 });
+  const out = events.map(e => { const o = mk1(e), uL = e.unders.reduce((s, u) => s + u.r1 - u.r0, 0);
+    if (e.unders.length && uL >= e.r1 - e.r0 - 1e-3) o.unders = e.unders.map(u => mk(u.src, u.r0, u.r1)); return o; });
+  function mk1(e){ const x = e.src, k = x.speed || 0, foot = x.kind === "footage";
     /* reversed: the frame shown at the start is the end of the source range, and it plays backwards */
     const s0 = !foot ? 0 : x.reversed ? x.s1 - (e.r0 - x.r0) * k : x.s0 + (e.r0 - x.r0) * k, s1 = !foot ? 0 : x.reversed ? x.s1 - (e.r1 - x.r0) * k : x.s0 + (e.r1 - x.r0) * k;
     return { video: true, audio: false, clip: foot ? x.clip : "", gen: foot ? null : { kind: x.kind, name: x.clip, black: !!x.black }, r0: e.r0, r1: e.r1, s0, s1, speed: k, reversed: !!x.reversed,
-             altS0: foot && x.reversed ? x.s0 + (e.r0 - x.r0) * k : null, sc0: x.sc0, sc1: x.sc1, kfT: x.kfT, itemR0: x.r0, levels: [], muted: false, trans: "C", transDur: 0, fromXml: true, ...look(x) }; });
+             altS0: foot && x.reversed ? x.s0 + (e.r0 - x.r0) * k : null, sc0: x.sc0, sc1: x.sc1, kfT: x.kfT, itemR0: x.r0, levels: [], muted: false, trans: "C", transDur: 0, fromXml: true, track: x.track || 0, ...look(x) }; }
   /* overlays: one per item, over the time it's actually visible */
   const overlays = [];
   ovl.forEach(o => { const last = overlays[overlays.length - 1]; if (last && last.src === o.src && Math.abs(last.r1 - o.r0) < 1e-6){ last.r1 = o.r1; return; } overlays.push({ ...o }); });
@@ -3208,7 +3217,7 @@ function tsFlattenEdits(P, kind){
   /* which shots each transition joins */
   const trans = (P.transitions || []).map(t => { const mid = (t.r0 + t.r1) / 2, a = out.filter(e => e.r0 < mid - 1e-6).pop(), b = out.find(e => e.r0 >= mid - 1e-6 - (t.r1 - t.r0) / 2 && e.r0 > (a ? a.r0 : -1));
     return { ...t, from: a ? a.clip : "black", to: b ? b.clip : "black" }; });
-  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans, overlays: ovOut, size: P.size || null, audioAll: P.audioAll || null };
+  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans, overlays: ovOut, size: P.size || null, audioAll: P.audioAll || null, hidden: hid.map(x => ({ clip: x.clip, r0: x.r0, r1: x.r1 })) };
 }
 /* EDL / XML files often arrive zipped. A small zip reader using the browser's built-in deflate decoder (no library):
    returns the text files inside, skipping folders and macOS "__MACOSX" extras. */
@@ -3382,14 +3391,19 @@ async function pjResolve(buf){
   const R = pjBlobReader(new Blob([buf])), list = await pjZipList(R), items = [];
   for (const en of list.filter(e => /SeqContainer\/.*\.xml$/i.test(e.path))){
     const doc = new DOMParser().parseFromString(new TextDecoder().decode(await pjZipRead(R, en)), "application/xml"); if (doc.querySelector("parsererror")) continue;
+    /* a video track switched off in Resolve (its eye icon off) carries bit 2 in its Flags: its clips aren't seen, only heard */
+    const trackOf = el => { for (let p = el.parentElement; p; p = p.parentElement) if (p.tagName === "Sm2TiTrack") return p; return null; };
+    const own = (el, n) => { const k = [...el.children].find(c => c.tagName === n); return k ? k.textContent.trim() : ""; };
     doc.querySelectorAll("*").forEach(el => { const kids = [...el.children], get = n => { const k = kids.find(c => c.tagName === n); return k ? k.textContent.trim() : ""; };
       const name = get("Name"), st = get("Start"), du = get("Duration"); if (!name || !st || !du || !kids.some(c => c.tagName === "MediaFilePath")) return;
-      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(get("EffectFiltersBA")) }); });
+      const tr = trackOf(el), off = !!tr && own(tr, "Type") === "0" && (+own(tr, "Flags") & 2) === 2;
+      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(get("EffectFiltersBA")), off }); });
   }
   if (!items.length) return null;
   const s0 = Math.min(...items.map(i => i.start)), fps = [24, 25, 30, 50, 60, 23.976, 29.97].find(f => Math.abs(s0 / 3600 - f) < 0.01);   /* timelines start at 1:00:00:00 */
   if (!fps) return null;
-  return { fps, items: items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx })) };
+  const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, off: i.off }));
+  return { fps, items: all, hidden: all.filter(i => i.off) };
 }
 /* the Premiere project's total scale (%) for a shot at a source time: Motion x every Transform, keyframes interpolated */
 function pjPrScale(PR, r, s){
@@ -4752,7 +4766,7 @@ async function fcRun(){
     const files = [];
     const checkFile = (kind, events, fileFps, transitions = [], overlays = [], meta = {}) => {
       /* reversed shots (an XML's reverse setting, a negative EDL speed) play their source backwards from the frame they start on */
-      const ev = fcNtsc(events.filter(e => e.video !== false), gfps).sort((a, b) => a.r0 - b.r0).map(e => {
+      let ev = fcNtsc(events.filter(e => e.video !== false), gfps).sort((a, b) => a.r0 - b.r0).map(e => {
         if (/^(BL|BLK|BLACK)$/i.test(e.reel || "") && !e.gen) e = { ...e, gen: { kind: "matte", name: "black", black: true } };
         if (!(e.reversed || e.speed < 0)) return e;
         const sp = Math.abs(e.speed || 1), alt = e.altS0 != null ? e.altS0 : e.s0 + (e.r1 - e.r0) * sp;
@@ -4762,7 +4776,30 @@ async function fcRun(){
       const blend = trs.map(t => [t.r0, t.r1]).concat(ovs.filter(o => (o.kind === "pip" || o.kind === "still" || o.kind === "graphic") && o.scale >= 25).map(o => [o.r0, o.r1]));
       const inTr = t => trs.find(w => t >= w.r0 - 1.5 / gfps && t <= w.r1 + 1.5 / gfps);
       const E = { events: ev, fps: fileFps, blend };
-      const rows = tsEdlCheck(E, G, srcs, clips);
+      let rows = tsEdlCheck(E, G, srcs, clips);
+      /* a clip on an upper video track that the golden edit doesn't show, while the shots under it match: that track was
+         switched off in the editor (the clip is only heard, e.g. as a voiceover), which XML exports don't record. Once
+         one clip on a track shows this, the rest of that track is treated the same way, unless it matches itself. */
+      const hidTop = [];
+      if (ev.some(e => e.unders)){
+        const ok = q => q.status === "confirmed" || q.status === "consistent", tryU = e => { const us = fcNtsc(e.unders, gfps), ur = tsEdlCheck({ ...E, events: us }, G, srcs, clips); return { us, ur }; };
+        /* evidence per track: pieces the golden edit doesn't show while the footage under them matches frame for frame,
+           against pieces of that track the golden edit does show. Two or more, and more for than against, switch it off. */
+        const vote = {};
+        ev.forEach((e, i) => { if (!e.unders || !rows[i]) return; const v = vote[e.track] = vote[e.track] || { yes: 0, no: 0 };
+          if (ok(rows[i])){ v.no++; return; } if (rows[i].status !== "contradicted") return; const { us, ur } = tryU(e);
+          const okL = ur.reduce((s, q, k) => s + (q.status === "confirmed" ? us[k].r1 - us[k].r0 : 0), 0); if (okL >= 0.6 * (e.r1 - e.r0)) v.yes++; });
+        const offTracks = new Set(Object.keys(vote).filter(k => vote[k].yes >= 2 && vote[k].yes > vote[k].no).map(Number));
+        if (offTracks.size){ const nev = [];
+          ev.forEach((e, i) => { if (e.unders && offTracks.has(e.track) && !(rows[i] && ok(rows[i]))){ const { us, ur } = tryU(e);
+              if (!ur.some(q => q.status === "contradicted")){ hidTop.push({ clip: e.clip, r0: e.r0, r1: e.r1 }); us.forEach(u => nev.push({ ...u })); return; } }
+            nev.push(e); });
+          /* pieces of one shot split only by where the hidden clip started or ended are one shot again */
+          const mg = []; nev.forEach(e => { const l = mg[mg.length - 1];
+            if (l && l.clip && l.clip === e.clip && !l.gen && !e.gen && Math.abs(l.r1 - e.r0) < 0.02 && Math.abs((l.speed || 1) - (e.speed || 1)) < 0.01 && !!l.rev === !!e.rev && Math.abs(l.s1 - e.s0) < 0.05 && (l.sc0 || 100) === (e.sc0 || 100)){ l.r1 = e.r1; l.s1 = e.s1; return; }
+            mg.push({ ...e }); });
+          ev = mg; E.events = ev; rows = tsEdlCheck(E, G, srcs, clips); }
+      }
       /* mirrored and reversed footage: the golden edit's fingerprints flipped, and the source read the other way */
       const one = (e, g) => tsEdlCheck({ ...E, events: [e] }, g || G, srcs, clips)[0];
       /* a shot as the double-check of flags reads it: source time = a + (t - r0) x sp, and whether it's mirrored */
@@ -4884,7 +4921,7 @@ async function fcRun(){
       /* the file's audio tracks: when they hold only other sound (music) at a shot, the clip's own sound isn't in the edit there */
       const aList = meta.audioAll || (kind === "EDL" ? events.filter(e => e.audio && e.video === false).map(e => ({ r0: e.r0, r1: e.r1, name: e.clip || "" })) : null);
       const clipNames = new Set(clips.map(c => tsNormName(c.name)));
-      const noClipSound = r => !!(aList && aList.length) && !aList.some(a => a.r1 > r.r0 + 0.05 && a.r0 < r.r1 - 0.05 && clipNames.has(tsNormName(a.name)));
+      const noClipSound = r => !!(aList && aList.length) && !aList.some(a => a.r1 > r.r0 + 0.05 && a.r0 < r.r1 - 0.05 && clipNames.has(tsNormName(a.name)) && (r.ci < 0 || !clips[r.ci] || tsNormName(a.name) === tsNormName(clips[r.ci].name)));
       if (GB) rows.forEach(r => {
         if (r.ci < 0 || r.doubt || !SB[r.ci] || !(r.speed >= 0.3 && r.speed <= 3) || r.r1 - r.r0 < 1.2){ res.audio.na++; return; }
         /* where the project's music clearly is the soundtrack, the clip's own sound isn't there to compare */
@@ -5015,6 +5052,12 @@ async function fcRun(){
         else if (changed) res.speed.unsure++;
       });
       res.size = meta.size || null; res.fmt = meta.kind || kind.toLowerCase();
+      /* clips on a switched-off video track: a note, not a flag */
+      const offNote = (list, how) => { const by = {}; list.forEach(h => { (by[stem(h.clip)] = by[stem(h.clip)] || []).push(h); });
+        Object.entries(by).forEach(([nm, hs]) => res.notes.push(nm + " sits on a video track above the shots at " + hs.slice(0, 6).map(h => fcGR(h.r0, h.r1)).join(", ") + (hs.length > 6 ? " and " + (hs.length - 6) + " more" : "") + ", but " + how
+          + " The " + kind + " export doesn't record that a track is off, so it lists " + nm + " as the picture there; the shots underneath were checked instead, and they're what the golden edit shows.")); };
+      if (meta.hidden && meta.hidden.length) offNote(meta.hidden, "that track is switched off in the Resolve project, so " + "only its sound is used there (a voiceover, for example).");
+      if (hidTop.length) offNote(hidTop, "the golden edit doesn't show it there while the shots underneath match: its track was most likely switched off in the editor, so only its sound is used (a voiceover, for example).");
       res.fx = fx.map(x => ({ ...x, idx: x.row ? x.row.idx : null, row: undefined }));
       /* overlays: text, picture-in-picture and images placed on top */
       ovs.forEach(o => res.fx.push({ type: o.kind === "pip" ? "pip" : o.kind === "title" ? "title" : "image", t0: o.r0, t1: o.r1, ok: null, o,
@@ -5024,7 +5067,7 @@ async function fcRun(){
       res.rows = rows;
       return res;
     };
-    if (xmlText){ const x = tsParseXML(xmlText); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
+    if (xmlText){ const x = tsParseXML(xmlText, P && P.resolve && P.resolve.hidden); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
     if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps), e.transitions)); else warn.push("the EDL had no edits the app could read"); }
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
