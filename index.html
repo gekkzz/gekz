@@ -2947,6 +2947,9 @@ function tsParseEDL(text, fps){
     e.video = /V/.test(e.track); e.audio = /A/.test(e.track);
     const rd = e.r1 - e.r0, sd = e.s1 - e.s0;
     e.speed = e.speedFps != null ? e.speedFps / fps : (rd > 0 ? sd / rd : 1);       /* M2 gives the playback rate in frames per second */
+    /* with a speed change the source out time is written as in + the shot's length (not the footage actually used):
+       the real end is in + length x speed, which is what tells whether the next shot carries straight on */
+    if (e.speedFps != null && Math.abs(sd - rd) < 1.5 / fps) e.s1 = e.s0 + rd * e.speed;
     e.muted = e.levels.length ? e.levels.every(v => v <= -60) : false;
     if (e.transIn && e.video){ const d = e.transIn.frames / fps;
       transitions.push({ r0: e.r0, r1: e.r0 + d, name: e.transIn.kind === "dissolve" ? "cross dissolve" : e.transIn.kind, from: /^(BL|BLK|BLACK)$/i.test(e.transIn.fromReel || "") ? "black" : e.transIn.fromClip, to: e.clip }); }
