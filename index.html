@@ -3087,10 +3087,17 @@ function tsParseXML(text){
       [...tr.children].filter(c => c.tagName === "transitionitem").forEach(c => { const st = +txt(c, "start"), en = +txt(c, "end"), ef = kid(c, "effect");
         if (en > st){ const a = place(st / fps, en / fps); if (a) transitions.push({ r0: a[0], r1: a[1], name: ((ef && txt(ef, "name")) || "transition").toLowerCase() }); } });
       const kids = [...tr.children].filter(c => c.tagName === "clipitem" || c.tagName === "generatoritem");
+      /* a start or end of -1 means the clip meets a transition there: the edit point is set by the transition next to it
+         (its middle for a centred one, which is the usual case) */
+      const all = [...tr.children].filter(c => c.tagName === "clipitem" || c.tagName === "generatoritem" || c.tagName === "transitionitem");
+      const editAt = tn => { const s = +txt(tn, "start"), e = +txt(tn, "end"), al = (txt(tn, "alignment") || "center").toLowerCase(); return /^start/.test(al) ? s : /^end/.test(al) ? e : (s + e) / 2; };
       kids.forEach((c, ci, arr) => {
         if (/false/i.test(txt(c, "enabled"))) return;
         let st = +txt(c, "start"), en = +txt(c, "end");
-        if (st < 0 && ci > 0) st = +txt(arr[ci - 1], "end"); if (en < 0 && ci < arr.length - 1) en = +txt(arr[ci + 1], "start");
+        const ai = all.indexOf(c), prevT = ai > 0 && all[ai - 1].tagName === "transitionitem" ? all[ai - 1] : null, nextT = ai < all.length - 1 && all[ai + 1].tagName === "transitionitem" ? all[ai + 1] : null;
+        /* a clip that starts inside a transition: its in point is where the transition starts, before the edit point */
+        let leadF = 0; if (st < 0 && prevT){ st = editAt(prevT); leadF = st - +txt(prevT, "start"); } else if (st < 0 && ci > 0) st = +txt(arr[ci - 1], "end");
+        if (en < 0 && nextT) en = editAt(nextT); else if (en < 0 && ci < arr.length - 1) en = +txt(arr[ci + 1], "start");
         if (!(en > st)) return;
         const span = place(st / fps, en / fps); if (!span) return;
         const track = (place.track || 0) + ti / Math.pow(100, depth);
@@ -3120,7 +3127,7 @@ function tsParseXML(text){
         const tIn = +txt(c, "pproTicksIn"), tOut = +txt(c, "pproTicksOut"), TICK = 254016000000;
         let s0 = isFinite(tIn) && txt(c, "pproTicksIn") ? tIn / TICK : (+txt(c, "in")) * speed / fps;
         let s1 = isFinite(tOut) && txt(c, "pproTicksOut") ? tOut / TICK : (+txt(c, "out")) * speed / fps;
-        const cut0 = span[0] - st / fps; s0 += cut0 * speed;                       /* trimmed by a nested sequence's edges */
+        const cut0 = span[0] - st / fps; s0 += cut0 * speed + leadF / fps * speed;  /* trimmed by a nested sequence's edges; starting mid-transition */
         const reversed = !!(rev && (rev.value > 0 || rev.raw === "true"));
         /* variable speed (time remapping keyframes): "graphdict" maps the clip's frames to source frames. Premiere always
            writes "virtual" keyframes at the ends; only real ones in between mean the speed changes inside the clip. */
