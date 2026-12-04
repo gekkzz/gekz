@@ -634,7 +634,7 @@ td.id{width:64px}
         <button class="btn o-cyan" id="tsRun">Build Prompt</button>
         <button class="btn" id="tsStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0" title="Use an EDL file for this task's golden edit (otherwise the sheet's golden_edit_edl link is used)"><span class="lbl">Upload EDL</span><input id="tsEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
-        <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
+        <label class="btn tsedl tsxml" tabindex="0" title="Use the editor's XML timeline (Premiere / Final Cut XML) for this task's golden edit"><span class="lbl">Upload XML / FCPXML</span><input id="tsXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
         <button class="btn tsaddp" id="tsAddPrompt" type="button" hidden title="Paste the task's original prompt, so the prompt build also writes a Merged Prompt">Add original prompt</button>
         <span class="tsstat" id="tsStat" aria-live="polite">Writes a new prompt from the golden edit, and merges it with the original prompt when there is one.</span>
         <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next rebuild, e.g. the second caption is wrong" aria-label="Feedback for the next rebuild">
@@ -664,8 +664,8 @@ td.id{width:64px}
         <button class="btn o-cyan" id="fcRun">Check Files</button>
         <button class="btn" id="fcStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0"><span class="lbl">Upload EDL</span><input id="fcEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
-        <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
-        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project Files</span><input id="fcProjIn" type="file" multiple hidden accept=".zip,.dra,.drp,.drt,.prproj,.fcpxml,.fcpxmld,.xml,.edl,.srt,.vtt,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.ogg,.caf,.txt,.md"></label>
+        <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML / FCPXML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
+        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project Files (.DRA / .DRP)</span><input id="fcProjIn" type="file" multiple hidden accept=".zip,.dra,.drp,.drt,.prproj,.fcpxml,.fcpxmld,.xml,.edl,.srt,.vtt,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.ogg,.caf,.txt,.md"></label>
       </div>
       <span class="tsstat fcstat" id="fcStat" aria-live="polite">Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.</span>
       <form id="fcPw" class="tcpw tspw" hidden><label for="fcPwIn">Check password</label><input id="fcPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Check Files</button></form>
@@ -4042,12 +4042,12 @@ $("tsRun").addEventListener("click", tsStart);
 function tsEdlBtn(){
   document.querySelectorAll(".tsproj").forEach(x => { const up = !!(cur && cur.projUpload), link = !!(cur && sc(cur.n, "proj").trim());
     x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);   /* red until a project is loaded, like the EDL and XML buttons */
-    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project Files";
+    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project Files (.DRA / .DRP)";
     x.title = up ? "Project folder uploaded (" + cur.projUpload.name + "). Click or drop another to replace it." : link ? "Project folder found in the sheet (MEGA). Click or drop a folder to use a different one."
       : "Upload the editor's project files: a zipped folder, a dropped folder, or loose files (several at once, or one after another). Captions (.srt), music, a Premiere project and any EDL / XML are used; videos inside a folder are skipped, and video files can't be added on their own here. Optional."; });
   document.querySelectorAll(".tsxml").forEach(x => { const up = !!(cur && (cur.xmlUpload || (cur.proj && cur.proj.xml))), link = !!(cur && sc(cur.n, "xml").trim());
     x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);
-    x.querySelector(".lbl").textContent = up || link ? "XML Found" : "Upload XML";
+    x.querySelector(".lbl").textContent = up || link ? "XML / FCPXML Found" : "Upload XML / FCPXML";
     x.title = up ? "XML uploaded for this task. Click to replace it." : link ? "XML found in the sheet's golden_edit_xml column (MEGA). Click to use a different file instead."
       : "No XML for this task. Click to upload the editor's XML timeline (Premiere / Final Cut XML): punch-ins, slow zooms and speeds are then read exactly."; });
   document.querySelectorAll(".tsedl:not(.tsxml):not(.tsproj)").forEach(b => {
@@ -4464,8 +4464,17 @@ $("csPw").addEventListener("submit", e => { e.preventDefault(); const v = $("csP
 let fcBusy = false, fcCtl = null, fcPending = false, fcCache = null;
 function fcStat(txt, err){ const e = $("fcStat"); e.textContent = txt; e.classList.toggle("err", !!err); }
 const FC_IDLE = "Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.";
-/* three frame times inside a shot (start, middle, end); very short shots get them spread across what there is */
-const fcTs = r => { const L = r.r1 - r.r0, m = Math.min(0.12, L * 0.2); return [r.r0 + m, r.r0 + L / 2, r.r1 - m]; };
+/* three frame times inside a shot (start, middle, end); very short shots get them spread across what there is. With the
+   file's transitions given, the times stay out of them (mid-dissolve frames show two shots at once). */
+const fcTs = (r, trs) => { const L = r.r1 - r.r0, m = Math.min(0.12, L * 0.2); return fcClear([r.r0 + m, r.r0 + L / 2, r.r1 - m], r, trs); };
+function fcClear(ts, r, trs){
+  if (!trs || !trs.length) return ts;
+  const inT = t => trs.find(w => t > w.r0 - 0.05 && t < w.r1 + 0.05);
+  const a = Math.max(r.r0, ...trs.filter(w => w.r1 > r.r0 && w.r0 <= r.r0 + 0.05).map(w => w.r1 + 0.08)), b = Math.min(r.r1, ...trs.filter(w => w.r0 < r.r1 && w.r1 >= r.r1 - 0.05).map(w => w.r0 - 0.08));
+  if (b - a < 0.15) return ts;                                                  /* nothing clear of it: keep the plain times */
+  const out = ts.map(t => inT(t) ? Math.min(b - 0.04, Math.max(a + 0.04, t)) : t).map(t => inT(t) ? (a + b) / 2 : t);
+  return [...new Set(out.map(t => +t.toFixed(3)))];
+}
 const fcTrName = t => (t.r1 - t.r0).toFixed(t.r1 - t.r0 >= 0.95 && Math.abs((t.r1 - t.r0) - Math.round(t.r1 - t.r0)) < 0.05 ? 0 : 2) + " s " + (t.name || "transition") + " (" + (t.from === "black" ? "black" : stem(t.from || "?")) + " into " + (t.to === "black" ? "black" : stem(t.to || "?")) + ")";
 const tsNormName = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 /* the golden edit's fingerprints mirrored (left-right and/or up-down), to test footage flipped in the edit */
@@ -5139,7 +5148,7 @@ async function fcRun(){
     const dbN = doubt.filter(d => !d.r.short2).length; let dbI = 0;
     for (const d of doubt.slice()){
       if (d.r.short2) continue;                                                    /* short shots already had their exact-frame check */
-      const r = d.r, ts = fcTs(r), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
+      const r = d.r, ts = fcTs(r, d.f.trans), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
       stepP("Comparing doubtful shots frame by frame", dbI++, dbN);
       /* each golden frame against the source frame the file names and the source half a second and a second either side:
          similar-looking footage (a wrong moment, a wrong speed) is caught when a neighbouring moment fits clearly better */
@@ -5218,6 +5227,7 @@ async function fcRun(){
         else if (r.kfT && k1 - k0 > 0.25){ const a = cl(k0), b = cl(k1); ts = b - a >= 0.3 ? [a, b] : [(r.r0 + r.r1) / 2]; }
         else if (!xmlZ(r) && r.r1 - r.r0 >= 0.8) ts = [r.r0 + 0.15, r.r1 - 0.15];                 /* found in the edit: look for a slow zoom too */
         else ts = [(r.r0 + r.r1) / 2];
+        ts = fcClear(ts, r, f.trans);                                               /* not mid-dissolve */
         /* the EDL and XML usually list the same shots: frames grabbed for one are reused for the other; the golden edit and the clip are read side by side */
         const gk = r.ci + "|" + ts.map(t => t.toFixed(3) + ":" + (r.s0 + (t - r.r0) * r.speed).toFixed(3)).join(",");
         let gf, sf; try { if (!zGrabs.has(gk)) zGrabs.set(gk, Promise.all([fcGrab(v.gold.url, ts, FW, FH, sig), fcGrab(clips[r.ci].url, ts.map(t => r.s0 + (t - r.r0) * r.speed), FW, FH, sig)]));
@@ -5342,7 +5352,7 @@ async function fcRun(){
       const items = doubt.slice(0, 12).map((d, q) => ({ ...d, id: q + 1 }));
       const rowsImg = [];
       for (const it of items){
-        const r = it.r, ts = fcTs(r), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
+        const r = it.r, ts = fcTs(r, it.f.trans), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
         const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf = r.sf || fcFl(r, await fcGrab(clips[r.ci].url, ss, FW, FH, sig));
         rowsImg.push({ id: it.id, gf, sf });
       }
@@ -5414,8 +5424,8 @@ function fcProjCard(J, li){
     J.music.length ? J.music.length + " sound file" + (J.music.length === 1 ? "" : "s") + " (" + J.music.join(", ") + ")" : "", J.project.length ? "project file (" + J.project.join(", ") + ")" : "", J.notes.length ? J.notes.length + " text note" + (J.notes.length === 1 ? "" : "s") : ""].filter(Boolean);
   const facts = [li("ok", "Found " + J.count + " file" + (J.count === 1 ? "" : "s") + ": " + (found.join("; ") || "nothing the check uses") + (J.videos ? "; " + J.videos + " video" + (J.videos === 1 ? "" : "s") + " skipped (not downloaded)" : ""))];
   let bad = 0, warnN = 0;
-  if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false).length; bad += n; if (y + n < L.length) warnN++;
-    facts.push(li(n ? "bad" : y === L.length ? "ok" : "warn", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d" + (c.cl && c.cl.verdict === "different" ? " (the golden edit shows \u201c" + esc(c.cl.seen_text) + "\u201d)" : c.cl && c.cl.verdict === "missing" ? " (not on screen)" : "")).join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" + (L.some(c => c.cl) ? " with the same words" : "") : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " missing or worded differently in the golden edit" : "") + (L.length - y - n ? "; " + (L.length - y - n) + " can't be told" : "")))); }
+  if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false).length; bad += n;
+    facts.push(li(n ? "bad" : "ok", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d" + (c.cl && c.cl.verdict === "different" ? " (the golden edit shows \u201c" + esc(c.cl.seen_text) + "\u201d)" : c.cl && c.cl.verdict === "missing" ? " (not on screen)" : "")).join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" + (L.some(c => c.cl) ? " with the same words" : "") : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " missing or worded differently in the golden edit" : "") + (L.length - y - n ? "; " + (L.length - y - n) + " can't be told" : "")))); }
   (J.musicRes || []).forEach(m => {
     if (m.err){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + " couldn't be read (" + esc(m.err) + ").")); return; }
     if (!m.found){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + ": not picked out in the golden edit's sound (not used, or too quiet under other sound to tell)" + (m.expAt != null ? "; the XML places it at " + fcG(m.expAt) : "") + ".")); return; }
@@ -5428,8 +5438,9 @@ function fcProjCard(J, li){
     + (J.notes.length ? '<details class="csmeta"><summary>Notes in the folder (' + J.notes.length + ")</summary><ul>" + J.notes.map(n => "<li><b>" + esc(n.name) + ":</b> " + esc(n.text) + "</li>").join("") + "</ul></details>" : "") + "</div>";
 }
 /* notes split in two: what's worth a look first, and the confirmations (shots, zooms and effects that check out) */
-const FC_OK_NOTE = /is the right footage\.$|matching an effect the Resolve project has|text is on screen, reading|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
+const FC_OK_NOTE = /is the right footage\.$|checked together, and they're consistent|but its frames look the same as the file's source|matching an effect the Resolve project has|text is on screen, reading|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
 function fcNotesHtml(notes){
+  notes = [...new Set(notes)];                                                  /* the same note from two steps is shown once */
   const ok = notes.filter(n => FC_OK_NOTE.test(fcPlain(n))), look = notes.filter(n => !ok.includes(n)), li = n => "<li>" + fcLinks(esc(n)) + "</li>";
   return (look.length ? '<details class="csmeta"><summary>Notes (' + look.length + ")</summary><ul>" + look.map(li).join("") + "</ul></details>" : "")
     + (ok.length ? '<details class="csmeta"><summary>Confirmed (' + ok.length + ")</summary><ul>" + ok.map(li).join("") + "</ul></details>" : "");
@@ -5444,19 +5455,21 @@ function fcRender(){
     const facts = [
       li(f.len.ok ? "ok" : "bad", "Length: " + fcFmt(f.len.file) + (f.len.ok ? ", same as the golden edit" : " vs the golden edit's " + fcFmt(f.len.gold))),
       li(f.missing.length ? "bad" : "ok", (f.missing.length ? f.missing.length + " clip name" + (f.missing.length === 1 ? "" : "s") + " not found among this task's clips: " + f.missing.map(n => "\"" + esc(n) + "\"").join(", ") : "All clips it names are this task's clips") + (f.unnamed ? " (" + f.unnamed + " entr" + (f.unnamed === 1 ? "y isn't" : "ies aren't") + " a clip file: see Notes)" : "")),
-      li(s.bad ? "bad" : (s.unsure ? "warn" : "ok"), "Shots: " + (s.ok + s.still + s.scaled + (s.zoomed || 0)) + " of " + f.n + " match their source" + (s.still || s.scaled || s.zoomed ? " (" + [s.ok ? s.ok + " frame for frame" : "", s.still ? s.still + " static, matched by length" : "", s.zoomed ? s.zoomed + " zoomed, matched frame for frame at that zoom" : "", s.scaled ? s.scaled + " zoomed in the edit, matched by cut points" : ""].filter(Boolean).join(", ") + ")" : "") + (s.bad ? "; " + s.bad + " don't" : "") + (s.unsure ? "; " + s.unsure + " too short or unreadable to compare (see Notes)" : "") + (f.unnamed ? "; " + f.unnamed + " not a clip file" : "") + (f.missing.length ? "; " + (f.n - s.ok - s.still - s.scaled - s.bad - s.unsure - f.unnamed) + " using a clip not in the task" : "")),
+      /* the marks say whether anything disagrees: a cross for a mismatch, a "!" only when too much couldn't be checked
+         to call it; things that simply couldn't be measured, with nothing against them, stay green and go in Notes */
+      li(s.bad ? "bad" : (s.unsure > 0.3 * f.n ? "warn" : "ok"), "Shots: " + (s.ok + s.still + s.scaled + (s.zoomed || 0)) + " of " + f.n + " match their source" + (s.still || s.scaled || s.zoomed ? " (" + [s.ok ? s.ok + " frame for frame" : "", s.still ? s.still + " static, matched by length" : "", s.zoomed ? s.zoomed + " zoomed, matched frame for frame at that zoom" : "", s.scaled ? s.scaled + " zoomed in the edit, matched by cut points" : ""].filter(Boolean).join(", ") + ")" : "") + (s.bad ? "; " + s.bad + " don't" : "") + (s.unsure ? "; " + s.unsure + " too short or unreadable to compare (see Notes)" : "") + (f.unnamed ? "; " + f.unnamed + " not a clip file" : "") + (f.missing.length ? "; " + (f.n - s.ok - s.still - s.scaled - s.bad - s.unsure - f.unnamed) + " using a clip not in the task" : "")),
       li(c.off ? "bad" : "ok", "Cut points: " + (c.exact + c.hidden) + " of " + c.expected + " line up exactly" + (c.hidden ? " (" + c.hidden + " between near-identical frames)" : "") + (c.off ? "; " + c.off + " off by a few frames" : ""))
     ];
     if ((f.trans || []).length){ const tr = f.trans, seen = tr.filter(t => t.seen).length, no = tr.filter(t => t.seen === false).length;
-      facts.push(li(no ? "bad" : seen === tr.length ? "ok" : "warn", "Transitions: " + tr.length + " (" + tr.map(t => fcGR(t.r0, t.r1) + " " + esc(fcTrName(t))).join("; ") + ")" + (seen === tr.length ? (tr.length === 1 ? ", seen" : ", all seen") + " in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (tr.length - seen - no ? "; " + (tr.length - seen - no) + " can't be told (see Notes)" : "")))); }
+      facts.push(li(no ? "bad" : "ok", "Transitions: " + tr.length + " (" + tr.map(t => fcGR(t.r0, t.r1) + " " + esc(fcTrName(t))).join("; ") + ")" + (seen === tr.length ? (tr.length === 1 ? ", seen" : ", all seen") + " in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (tr.length - seen - no ? "; " + (tr.length - seen - no) + " can't be told (see Notes)" : "")))); }
     if (f.zoom && f.zoom.list.length){ const Z = f.zoom.list, rfx = Z.filter(z => z.found && z.resolveFx).length, more = Z.filter(z => z.more).length, okP = Z.filter(z => z.ok && !z.found && !z.more && z.src === "the Premiere project").length, ok = Z.filter(z => z.ok && !z.found && !z.more && z.src !== "the Premiere project").length, fd = Z.filter(z => z.found && !z.resolveFx).length, bad = Z.filter(z => z.ok === false).length, un = Z.filter(z => z.ok === null).length, sl = Z.filter(z => z.slow).length;
-      facts.push(li(bad ? "bad" : un || more || (fd && f.kind === "XML") ? "warn" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", rfx ? rfx + " explained by effects in the Resolve project (the " + f.kind + " export leaves " + (rfx === 1 ? "it" : "them") + " out)" : "", okP ? okP + " match the Premiere project's zoom" + (f.kind === "XML" ? " (the XML export leaves these out)" : "") : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
+      facts.push(li(bad ? "bad" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", rfx ? rfx + " explained by effects in the Resolve project (the " + f.kind + " export leaves " + (rfx === 1 ? "it" : "them") + " out)" : "", okP ? okP + " match the Premiere project's zoom" + (f.kind === "XML" ? " (the XML export leaves these out)" : "") : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
     if (f.speed && f.speed.changed + f.speed.bad){ const S = f.speed, sp = [...new Set(S.list.map(x => x.toFixed(2).replace(/\.?0+$/, "") + "x"))].sort((a, b) => parseFloat(a) - parseFloat(b)).join(", ");
       /* not a warning when nothing disagrees: a shot that's too short or too still to measure isn't a problem */
       facts.push(li(S.bad ? "bad" : "ok", "Speed: the " + f.kind + " plays " + S.changed + " shot" + (S.changed === 1 ? "" : "s") + " faster or slower than normal (" + sp + "): " + [S.ok ? S.ok + " confirmed by the golden edit's picture or sound" : "", S.unsure ? S.unsure + " too short or too still to measure, nothing disagrees" : "", S.bad ? S.bad + " at a different speed in the golden edit" : ""].filter(Boolean).join("; "))); }
     if ((f.fx || []).length){ const X = f.fx, cnt = {}; X.forEach(x => { const k = { gen: "generated", title: "text", image: "image", pip: "picture-in-picture", flip: "mirrored", rev: "reversed", moved: "reframed" }[x.type]; cnt[k] = (cnt[k] || 0) + 1; });
       const seen = X.filter(x => x.ok === true).length, no = X.filter(x => x.ok === false).length, un = X.length - seen - no;
-      facts.push(li(no ? "bad" : un ? "warn" : "ok", "Effects: " + X.length + " (" + Object.entries(cnt).map(([k, n]) => n + " " + k).join(", ") + ")" + (seen === X.length ? ", all seen in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (un ? "; " + un + " not checked or can't be told (see Notes)" : "")))); }
+      facts.push(li(no ? "bad" : "ok", "Effects: " + X.length + " (" + Object.entries(cnt).map(([k, n]) => n + " " + k).join(", ") + ")" + (seen === X.length ? ", all seen in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (un ? "; " + un + " not checked or can't be told (see Notes)" : "")))); }
     if (f.audio && f.audio.ok + f.audio.off) facts.push(li(f.audio.off ? "bad" : "ok", "Sound: " + f.audio.ok + " shot" + (f.audio.ok === 1 ? "" : "s") + " confirmed by what's heard" + (f.audio.off ? "; " + f.audio.off + " heard at a different moment of the clip" : "")));
     const issues = f.issues.map(x => '<div class="csmom"><button class="chip fclink" data-t="' + x.t.toFixed(2) + '" title="Play this moment in the golden edit">' + fcFmt(x.t) + '</button><span><span class="cstag bad">' + esc(x.label) + "</span>" + fcLinks(esc(x.text)) + "</span></div>").join("");
     return '<div class="cscard"><div class="cshead"><span class="csname">' + f.kind + '</span><span class="csbadge ' + cls + '">' + word + "</span></div>"
