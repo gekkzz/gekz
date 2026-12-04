@@ -21,7 +21,7 @@ const MAX_IMAGES = 6, MAX_IMAGE_B64 = 1.5e6, MAX_ITEMS = 16;
 const SYSTEM = `You check whether an editor's EDL or XML file really belongs to a finished video (the golden edit). The file lists every shot: which source clip it uses, from which moment, and at what speed. A program has already compared each shot with the source clips; you are only shown the shots it found doubtful.
 
 You get, for each doubtful shot (numbered):
-- On the contact sheets, a row labelled "#number": three frames from the golden edit (the start, middle and end of the shot, labelled GOLDEN) next to three frames from the source clip at the moments the file says the shot comes from (labelled FILE SAYS), in the same order.
+- On the contact sheets, a row labelled "#number": three frames from the golden edit (the start, middle and end of the shot, labelled GOLDEN; each frame is tagged G1, G2, G3 with a green border) next to three frames from the source clip at the moments the file says the shot comes from (labelled FILE SAYS; tagged F1, F2, F3 with an orange border), in the same order. Always describe the golden edit from the green G frames and the file from the orange F frames.
 - In the text: where the shot sits in the golden edit, which clip and source times the file names, what the measurement found (for example that the golden edit's frames match a different moment or a different clip), and the speed the file gives.
 
 For each shot decide:
