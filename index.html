@@ -3397,13 +3397,23 @@ async function pjResolve(buf){
     doc.querySelectorAll("*").forEach(el => { const kids = [...el.children], get = n => { const k = kids.find(c => c.tagName === n); return k ? k.textContent.trim() : ""; };
       const name = get("Name"), st = get("Start"), du = get("Duration"); if (!name || !st || !du || !kids.some(c => c.tagName === "MediaFilePath")) return;
       const tr = trackOf(el), off = !!tr && own(tr, "Type") === "0" && (+own(tr, "Flags") & 2) === 2;
-      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(get("EffectFiltersBA")), off }); });
+      /* Dynamic Zoom shows up as its own block in the effect data (08 76 38 04), readable even in the compressed form */
+      const efx = get("EffectFiltersBA");
+      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(efx), dz: /08763804/i.test(efx), off }); });
   }
   if (!items.length) return null;
-  const s0 = Math.min(...items.map(i => i.start)), fps = [24, 25, 30, 50, 60, 23.976, 29.97].find(f => Math.abs(s0 / 3600 - f) < 0.01);   /* timelines start at 1:00:00:00 */
-  if (!fps) return null;
-  const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, off: i.off }));
-  return { fps, items: all, hidden: all.filter(i => i.off) };
+  const s0 = Math.min(...items.map(i => i.start)), fps = [24, 25, 30, 50, 60, 23.976, 29.97].find(f => Math.abs(s0 / 3600 - f) < 0.01);   /* timelines usually start at 1:00:00:00 */
+  if (fps) return pjRvBuild(items, s0, fps);
+  /* a timeline starting at 0 doesn't give its frame rate away: worked out later from the golden edit's length (pjRv) */
+  return { pend: { raw: items, s0, frames: Math.max(...items.map(i => i.start + i.dur)) - s0 }, items: [], hidden: [] };
+}
+function pjRvBuild(items, s0, fps){ const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, dz: i.dz, off: i.off })); return { fps, items: all, hidden: all.filter(i => i.off) }; }
+/* the Resolve project with its times in seconds; a timeline starting at 0 gets its frame rate from the golden edit's length */
+function pjRv(P, gdur){
+  const RV = P && P.resolve; if (!RV || !RV.pend) return RV || null; if (!(gdur > 0)) return null;
+  const fps = [24, 25, 30, 50, 60, 23.976, 29.97, 48, 120].map(f => [f, Math.abs(RV.pend.frames / f - gdur)]).sort((a, b) => a[1] - b[1])[0];
+  if (fps[1] > Math.max(0.5, 0.03 * gdur)) return null;
+  return P.resolve = pjRvBuild(RV.pend.raw, RV.pend.s0, fps[0]);
 }
 /* the Premiere project's total scale (%) for a shot at a source time: Motion x every Transform, keyframes interpolated */
 function pjPrScale(PR, r, s){
@@ -5067,7 +5077,7 @@ async function fcRun(){
       res.rows = rows;
       return res;
     };
-    if (xmlText){ const x = tsParseXML(xmlText, P && P.resolve && P.resolve.hidden); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
+    if (xmlText){ const RV = pjRv(P, gdur), x = tsParseXML(xmlText, RV && RV.hidden); if (x.events.length) files.push(checkFile("XML", x.events, x.fps, x.transitions, x.overlays, x)); else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : "")); }
     if (edlText){ const e = tsParseEDL(edlText, Math.round(gfps)); if (e.events.filter(q => q.video).length) files.push(checkFile("EDL", e.events, Math.round(gfps), e.transitions)); else warn.push("the EDL had no edits the app could read"); }
     if (!files.length) throw new Error("Neither file had edits the app could read" + (warn.length ? ": " + warn.join("; ") : "."));
     files.forEach(f => (f.doubt || []).forEach(r => { r.doubt = true; }));
@@ -5326,7 +5336,10 @@ async function fcRun(){
         const it = { row: r, idx: r.idx, t0: r.r0, t1: r.r1, ts, meas, slow: !!(r.kfT && ts.length === 2), file: pr ? ts.map(t => prAt(r, t).total) : xmlZ(r) ? ts.map(scAt) : null, moved: moved(r),
           src: pr ? "the Premiere project" : "the XML", parts: pr ? [...new Set(ts.flatMap(t => prAt(r, t).parts))] : null };
         const mfx = (f.fx || []).find(x => x.type === "moved" && x.idx === r.idx);
-        if (meas.some(x => x == null)){ it.ok = null; if (!it.moved || it.file) f.zoom.list.push(it); else if (mfx) f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is " + mfx.label + " in the XML, and the golden frames couldn't be lined up with the source to confirm it."); continue; }
+        if (meas.some(x => x == null)){ it.ok = null;
+          /* not measurable, but the Resolve project has a Dynamic Zoom here: the framing changes over the shot, which the export leaves out */
+          if (it.file){ const RV = pjRv(P, gdur); if (RV && RV.items.some(x => x.dz && Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && tsNormName(x.name) === tsNormName(r.clip || ""))){ it.ok = true; it.dynZoom = true; it.tooBig = true; } }
+          if (!it.moved || it.file) f.zoom.list.push(it); else if (mfx) f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is " + mfx.label + " in the XML, and the golden frames couldn't be lined up with the source to confirm it."); continue; }
         if (mfx){ mfx.ok = true; it.dup = true; f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is " + mfx.label + " in the XML; the golden edit's frames match the source at that framing" + (meas.some(m => m > 1.03) ? " (zoomed about " + Math.max(...meas).toFixed(2) + "x)" : "") + "."); }
         const shift = () => { if (r.inScaled && !r.shifted){ r.shifted = true; f.shots.scaled--; f.shots.zoomed = (f.shots.zoomed || 0) + 1; } };
         if (it.moved && !it.file){ shift(); continue; }
@@ -5341,6 +5354,14 @@ async function fcRun(){
           /* zoomed further than the file says, at every point: usually another zoom effect stacked on top (a Transform or
              crop the XML doesn't carry), so it's noted rather than flagged. Less zoom than the file says can't be explained that way. */
           if (!b && it.file.every((s, i) => meas[i] > Math.max(1, s / 100 * bases[0]) * 1.08)){ it.ok = true; it.more = true; }
+          /* a Resolve Dynamic Zoom on this shot moves and resizes the picture over the shot; Resolve's XML export leaves it out,
+             so the XML's scale isn't what's rendered: noted, not flagged */
+          if (!it.ok || it.more){ const RV = pjRv(P, gdur), ris = RV ? RV.items.filter(x => Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && tsNormName(x.name) === tsNormName(r.clip || "")) : [];
+            const slowM = meas.length === 2 && Math.abs(Math.log(meas[1] / meas[0])) >= Math.log(1.05);
+            /* past about 3.3x the frames are too small to measure a zoom precisely (a wrong match can look like a smaller zoom) */
+            if (Math.max(...it.exp) > 3.3 && !it.more) it.tooBig = true;
+            if (ris.some(x => x.dz) || (slowM && ris.some(x => x.fx))){ it.ok = true; it.dynZoom = true; it.more = false; }
+            else if (it.tooBig) it.ok = null; }
           if (it.ok) shift();
           /* a shot still doubtful from the first look, now matched frame for frame at exactly the zoom the file or project
              gives: that settles it (it doesn't go to Claude, who would be comparing a zoomed frame with an unzoomed one) */
@@ -5351,7 +5372,7 @@ async function fcRun(){
           if (r.inScaled && !r.shifted){ r.shifted = true; f.shots.scaled--; f.shots.ok++; }
           f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is the right footage."); continue;
         } else { it.ok = true; it.found = true; shift();
-          const RV = P && P.resolve, ri = RV && RV.items.find(x => Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && tsNormName(x.name) === tsNormName(r.clip || ""));
+          const RV = pjRv(P, gdur), ri = RV && RV.items.find(x => Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && tsNormName(x.name) === tsNormName(r.clip || ""));
           if (ri && ri.fx) it.resolveFx = true; }
         it.meas = meas.map(m => +m.toFixed(2));
         if (!it.file && meas.length === 2 && Math.abs(Math.log(meas[1] / meas[0])) >= Math.log(1.05)) it.slow = true;
@@ -5360,12 +5381,15 @@ async function fcRun(){
       const zf = z => z.toFixed(2).replace(/\.?0+$/, "") + "x", sh = it => "Shot " + it.idx + " (" + fcGR(it.t0, it.t1) + ")";
       f._zg = null;
       f.zoom.list.forEach(it => {
-        if (it.dup && it.ok && !it.more) return;                                   /* already described by its reframe note */
+        if (it.dup && it.ok && !it.more && !it.dynZoom) return;                                   /* already described by its reframe note */
         const m = it.meas, desc = arr => arr.length === 2 && Math.abs(Math.log(arr[1] / arr[0])) >= Math.log(1.05) ? (arr[1] > arr[0] ? "a slow zoom in from " : "a slow zoom out from ") + zf(arr[0]) + " to " + zf(arr[1]) : "zoomed " + zf(arr[arr.length - 1]);
-        if (it.ok === null) f.notes.push(sh(it) + ": the zoom couldn't be measured (the golden frames didn't line up with the source clearly).");
+        if (it.ok === null){ f.notes.push(it.tooBig ? sh(it) + " is zoomed " + zf(Math.max(...it.exp)) + " in " + it.src + ": a zoom this large can't be measured precisely from the frames, so it isn't compared."
+          : sh(it) + ": the zoom couldn't be measured (the golden frames didn't line up with the source clearly)."); return; }
         const pc = it => [...new Set(it.file.map(s => Math.round(s) + "%"))].join(" to ") + (it.parts && it.parts.length ? ": " + it.parts.join(", ") : "");
         if (it.found && it.resolveFx) f.notes.push(sh(it) + " is the right footage, " + desc(m) + " in the golden edit, matching an effect the Resolve project has on this shot (most likely Dynamic Zoom, which Resolve's " + f.kind + " export leaves out).");
         else if (it.found) f.notes.push(sh(it) + " is the right footage, " + desc(m) + " in the golden edit" + (f.kind === "EDL" ? " (EDLs don't record zooms)." : " (the XML doesn't record it, and there's no project file to check against)."));
+        else if (it.dynZoom && it.tooBig) f.notes.push(sh(it) + " is zoomed " + pc(it) + " in " + it.src + " with a Resolve Dynamic Zoom on top, which changes the framing over the shot and isn't included in Resolve's " + f.kind + " export; the zoom couldn't be measured precisely from the frames, so it's noted rather than compared.");
+        else if (it.dynZoom) f.notes.push(sh(it) + " is " + desc(m) + " in the golden edit, not " + it.src + "'s " + pc(it) + ": the Resolve project has a Dynamic Zoom on this shot, which changes the framing over the shot and isn't included in Resolve's " + f.kind + " export.");
         else if (it.more) f.notes.push(sh(it) + " is " + desc(m) + " in the golden edit, more than " + it.src + "'s " + pc(it) + " (" + desc(it.exp) + "): probably another zoom effect " + it.src + " doesn't record.");
         else if (it.ok){ /* back-to-back shots at the same zoom share one note */
           /* worded by the zoom the file gives (the measurement agrees within a few percent), so equal zooms group */
@@ -5678,7 +5702,7 @@ function fcRender(){
     ];
     if ((f.trans || []).length){ const tr = f.trans, seen = tr.filter(t => t.seen).length, no = tr.filter(t => t.seen === false).length;
       facts.push(li(no ? "bad" : "ok", "Transitions: " + tr.length + " (" + tr.map(t => fcGR(t.r0, t.r1) + " " + esc(fcTrName(t))).join("; ") + ")" + (seen === tr.length ? (tr.length === 1 ? ", seen" : ", all seen") + " in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (tr.length - seen - no ? "; " + (tr.length - seen - no) + " can't be told (see Notes)" : "")))); }
-    if (f.zoom && f.zoom.list.length){ const Z = f.zoom.list, rfx = Z.filter(z => z.found && z.resolveFx).length, more = Z.filter(z => z.more).length, okP = Z.filter(z => z.ok && !z.found && !z.more && z.src === "the Premiere project").length, ok = Z.filter(z => z.ok && !z.found && !z.more && z.src !== "the Premiere project").length, fd = Z.filter(z => z.found && !z.resolveFx).length, bad = Z.filter(z => z.ok === false).length, un = Z.filter(z => z.ok === null).length, sl = Z.filter(z => z.slow).length;
+    if (f.zoom && f.zoom.list.length){ const Z = f.zoom.list, rfx = Z.filter(z => (z.found && z.resolveFx) || z.dynZoom).length, more = Z.filter(z => z.more).length, okP = Z.filter(z => z.ok && !z.found && !z.more && !z.dynZoom && z.src === "the Premiere project").length, ok = Z.filter(z => z.ok && !z.found && !z.more && !z.dynZoom && z.src !== "the Premiere project").length, fd = Z.filter(z => z.found && !z.resolveFx).length, bad = Z.filter(z => z.ok === false).length, un = Z.filter(z => z.ok === null).length, sl = Z.filter(z => z.slow).length;
       facts.push(li(bad ? "bad" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", rfx ? rfx + " explained by effects in the Resolve project (the " + f.kind + " export leaves " + (rfx === 1 ? "it" : "them") + " out)" : "", okP ? okP + " match the Premiere project's zoom" + (f.kind === "XML" ? " (the XML export leaves these out)" : "") : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
     if (f.speed && f.speed.changed + f.speed.bad){ const S = f.speed, sp = [...new Set(S.list.map(x => x.toFixed(2).replace(/\.?0+$/, "") + "x"))].sort((a, b) => parseFloat(a) - parseFloat(b)).join(", ");
       /* not a warning when nothing disagrees: a shot that's too short or too still to measure isn't a problem */
