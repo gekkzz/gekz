@@ -3351,7 +3351,10 @@ async function pjPremiere(buf){
     const chain = ref(kid(e, "ComponentOwner > Components")), fx = [];
     if (chain) chain.querySelectorAll("Components > Component").forEach(c => { const comp = ref(c); if (!comp) return;
       const dn = val(comp, "DisplayName"), mn = val(comp, "MatchName"); const kind = /Motion/.test(mn) || dn === "Motion" ? "Motion" : /Geometry2/.test(mn) || dn === "Transform" ? "Transform" : null; if (!kind) return;
-      let sc = null; comp.querySelectorAll("Params > Param").forEach(p => { const pe = ref(p); if (pe && val(pe, ":scope > Name") === "Scale") sc = kfList(pe); });
+      /* the scale is named "Scale" in older projects and "Scale Height" in newer ones (with Uniform Scale on, it sets both) */
+      let sc = null, sh = null; comp.querySelectorAll("Params > Param").forEach(p => { const pe = ref(p); if (!pe) return; const nm = val(pe, ":scope > Name");
+        if (nm === "Scale") sc = kfList(pe); else if (nm === "Scale Height") sh = kfList(pe); });
+      sc = sc || sh;
       if (sc) fx.push({ kind, ...sc }); });
     if (isFinite(r0) && r1 > r0) items.push({ r0, r1, name, fx });
   });
@@ -5217,6 +5220,9 @@ async function fcRun(){
         else f.issues.push({ t: it.t0, type: "zoom", sev: "high", label: "Zoom doesn't match", text: sh(it) + ": " + it.src + " has it " + desc(it.exp) + " (" + pc(it) + "), but the golden edit shows it " + desc(m) + "." });
       });
       delete f._zg;
+      /* a shot with a zoom note doesn't also need its plain "is the right footage" note */
+      const zIdx = new Set(f.zoom.list.filter(it => it.ok !== null).map(it => it.idx));
+      f.notes = f.notes.filter(n => { const m = /^Shot (\d+) \(.*\) is the right footage\.$/.exec(fcPlain(n)); return !(m && zIdx.has(+m[1])); });
     }
     } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("checking the zooms stopped partway (" + (e.message || e) + "), so those results may be incomplete"); }
     /* on-screen text the files list (XML titles, captions): Claude reads it in the golden edit's frames */
@@ -5346,6 +5352,13 @@ function fcProjCard(J, li){
   return '<div class="cscard"><div class="cshead"><span class="csname">Project folder</span><span class="csbadge ' + word[0] + '">' + word[1] + '</span></div><ul class="fcfacts">' + facts.join("") + "</ul>"
     + (J.notes.length ? '<details class="csmeta"><summary>Notes in the folder (' + J.notes.length + ")</summary><ul>" + J.notes.map(n => "<li><b>" + esc(n.name) + ":</b> " + esc(n.text) + "</li>").join("") + "</ul></details>" : "") + "</div>";
 }
+/* notes split in two: what's worth a look first, and the confirmations (shots, zooms and effects that check out) */
+const FC_OK_NOTE = /is the right footage\.$|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
+function fcNotesHtml(notes){
+  const ok = notes.filter(n => FC_OK_NOTE.test(fcPlain(n))), look = notes.filter(n => !ok.includes(n)), li = n => "<li>" + fcLinks(esc(n)) + "</li>";
+  return (look.length ? '<details class="csmeta"><summary>Notes (' + look.length + ")</summary><ul>" + look.map(li).join("") + "</ul></details>" : "")
+    + (ok.length ? '<details class="csmeta"><summary>Confirmed (' + ok.length + ")</summary><ul>" + ok.map(li).join("") + "</ul></details>" : "");
+}
 function fcRender(){
   const out = $("fcOut"), R = cur && cur.fcRes;
   if (!R){ out.innerHTML = ""; return; }
@@ -5373,7 +5386,7 @@ function fcRender(){
     const issues = f.issues.map(x => '<div class="csmom"><button class="chip fclink" data-t="' + x.t.toFixed(2) + '" title="Play this moment in the golden edit">' + fcFmt(x.t) + '</button><span><span class="cstag bad">' + esc(x.label) + "</span>" + fcLinks(esc(x.text)) + "</span></div>").join("");
     return '<div class="cscard"><div class="cshead"><span class="csname">' + f.kind + '</span><span class="csbadge ' + cls + '">' + word + "</span></div>"
       + '<ul class="fcfacts">' + facts.join("") + "</ul>" + (issues ? '<div class="csmoms">' + issues + "</div>" : "")
-      + (f.notes.length ? '<details class="csmeta"><summary>Notes (' + f.notes.length + ")</summary><ul>" + f.notes.map(n => "<li>" + fcLinks(esc(n)) + "</li>").join("") + "</ul></details>" : "") + "</div>";
+      + fcNotesHtml(f.notes) + "</div>";
   };
   let h = R.files.map(card).join("");
   if (R.proj) h += fcProjCard(R.proj, li);
