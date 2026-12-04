@@ -4502,7 +4502,7 @@ async function fcGrabFull(url, t, sig, side = 200){
   const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url;
   try { await tsWait(v, "loadedmetadata", 60000, sig); const vw = v.videoWidth, vh = v.videoHeight, k = side / Math.max(vw, vh);
     v.currentTime = Math.min(v.duration - 0.05, Math.max(0, t)); await tsWait(v, "seeked", 30000, sig);
-    await new Promise(res => { const to = setTimeout(res, 250); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => { clearTimeout(to); res(); }); });
+    await fcPainted(v);
     const c = document.createElement("canvas"); c.width = Math.round(vw * k); c.height = Math.round(vh * k); c.getContext("2d").drawImage(v, 0, 0, c.width, c.height); return { c, vw, vh };
   } finally { v.removeAttribute("src"); v.load(); }
 }
@@ -4608,6 +4608,20 @@ function fcStrictWith(src, gold, z){
 /* frames at the given times, centre-cropped to W x H (the golden edit's shape), so golden and source frames line up */
 /* the videos frames are grabbed from stay open for the whole check (opening a video again for every grab was slow);
    grabs from one video take turns */
+/* waits that keep their pace while the tab is in the background: the browser slows page timers in a hidden tab to once
+   a second, and after a few minutes to once a minute, which would all but stop the check. Timers in a worker and
+   message-channel yields aren't slowed that way. */
+let fcTimerW = null, fcTimerN = 0; const fcTimerCb = new Map();
+function fcSleep(ms){
+  try {
+    if (!fcTimerW){ fcTimerW = new Worker(URL.createObjectURL(new Blob(["onmessage = e => setTimeout(() => postMessage(e.data.id), e.data.ms)"], { type: "text/javascript" })));
+      fcTimerW.onmessage = e => { const f = fcTimerCb.get(e.data); fcTimerCb.delete(e.data); if (f) f(); }; }
+    return new Promise(res => { const id = ++fcTimerN; fcTimerCb.set(id, res); fcTimerW.postMessage({ id, ms }); });
+  } catch (_) { return new Promise(res => setTimeout(res, ms)); }
+}
+const fcYield = () => new Promise(res => { const ch = new MessageChannel(); ch.port1.onmessage = () => res(); ch.port2.postMessage(0); });
+/* the picture after a seek: a painted-frame signal when the tab is visible; in a hidden tab that signal never comes, so a short wait */
+const fcPainted = v => document.hidden || !v.requestVideoFrameCallback ? fcSleep(120) : Promise.race([new Promise(res => v.requestVideoFrameCallback(() => res())), fcSleep(250)]);
 const fcPool = new Map();
 function fcPoolClose(){ fcPool.forEach(p => { try { p.v.removeAttribute("src"); p.v.load(); } catch (_) {} }); fcPool.clear(); }
 async function fcGrab(url, times, W, H, sig){
@@ -4622,7 +4636,7 @@ async function fcGrab1(P, times, W, H, sig){
     const ar = W / H, vw = v.videoWidth, vh = v.videoHeight; let sw = vw, sh = vw / ar; if (sh > vh){ sh = vh; sw = vh * ar; }
     /* Chrome sometimes hands over an empty (black) picture straight after a seek: wait for the frame to be painted, and
        if it still comes out blank, seek again. A frame that's really black just costs a moment more. */
-    const painted = () => new Promise(res => { const to = setTimeout(res, 250); if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => { clearTimeout(to); res(); }); });
+    const painted = () => fcPainted(v);
     const blank = g => { const d = g.getImageData(0, 0, W, H).data; let mx = 0; for (let i = 0; i < d.length; i += 16) mx = Math.max(mx, d[i], d[i + 1], d[i + 2]); return mx < 12; };
     for (const t of times){
       const c = document.createElement("canvas"); c.width = W; c.height = H; const g = c.getContext("2d", { willReadFrequently: true });
@@ -4631,8 +4645,8 @@ async function fcGrab1(P, times, W, H, sig){
       const sig8 = () => { const d = g.getImageData(0, 0, W, H).data; let s = 0; for (let i = 0; i < d.length; i += 64) s = (s * 31 + d[i] + d[i + 1] * 7) >>> 0; return s; };
       for (let tries = 0; tries < 4; tries++){
         const want = Math.min(v.duration - 0.05, Math.max(0, t)) + (tries ? 0.001 * tries : 0);
-        v.currentTime = want; await tsWait(v, "seeked", 30000, sig); if (tries) await painted(); else await Promise.race([painted(), new Promise(r => setTimeout(r, 60))]);
-        if (tries >= 2) await new Promise(r => setTimeout(r, 300));
+        v.currentTime = want; await tsWait(v, "seeked", 30000, sig); if (tries) await painted(); else await Promise.race([painted(), fcSleep(60)]);
+        if (tries >= 2) await fcSleep(300);
         g.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
         const s = sig8(), stale = P.last && P.last.s === s && Math.abs(P.last.t - t) > 0.2;
         if (!blank(g) && !stale){ P.last = { s, t }; break; }
@@ -5163,7 +5177,7 @@ async function fcRun(){
       for (let q = 0; q < r.gf.length; q++){ if (!r.sf[q] || !r.gf[q]) continue; const x = fcZoomMatch(r.sf[q], r.gf[q]);
         if (Math.min(x.e, x.same) < 8){ const eo = nf[q].filter(Boolean).map(c => fcStrictWith(c, r.gf[q], x)); x.near = eo.length ? Math.min(...eo) : Infinity; x.beat = x.near < 0.7 * x.strict; }
         z.push(x);
-        const okN = z.filter(x => Math.min(x.e, x.same) < 8 && !x.beat).length; if (z.length - okN >= 2) break; await new Promise(res => setTimeout(res, 0)); }
+        const okN = z.filter(x => Math.min(x.e, x.same) < 8 && !x.beat).length; if (z.length - okN >= 2) break; await fcYield(); }
       /* every frame is looked at: one where a neighbouring moment fits clearly better means the file's timing is off */
       const good = z.some(x => x.beat) ? [] : z.filter(x => Math.min(x.e, x.same) < 8);
       if (z.some(x => x.beat) && good.length < 2 && !/speed|moment|not /.test(r.found || "")) r.found = "the golden edit's frames are closer to other moments of " + stem(clips[r.ci].name) + " than the ones the file names (a different moment or speed)";
@@ -5247,7 +5261,7 @@ async function fcRun(){
         for (let i = 0; i < ts.length; i++){ if (!gf[i] || !sf[i]){ meas.push(null); continue; }
           const q = cand ? fcZoomNear(sf[i], gf[i], cand[i]) : null; if (q){ meas.push(q.s); continue; }
           const z = fcZoomMatch(sf[i], gf[i]); meas.push(Math.min(z.e, z.same) >= 8 ? null : fcZoomMeasure(sf[i], gf[i]).s);
-          await new Promise(res => setTimeout(res, 0)); }
+          await fcYield(); }
         const it = { idx: r.idx, t0: r.r0, t1: r.r1, ts, meas, slow: !!(r.kfT && ts.length === 2), file: pr ? ts.map(t => prAt(r, t).total) : xmlZ(r) ? ts.map(scAt) : null, moved: moved(r),
           src: pr ? "the Premiere project" : "the XML", parts: pr ? [...new Set(ts.flatMap(t => prAt(r, t).parts))] : null };
         const mfx = (f.fx || []).find(x => x.type === "moved" && x.idx === r.idx);
