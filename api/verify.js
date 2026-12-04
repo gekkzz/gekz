@@ -85,7 +85,8 @@ export default async function handler(req, res) {
   const content = [];
   sheets.forEach((s, i) => { content.push({ type: "text", text: `Contact sheet ${i + 1} of ${sheets.length}:` }); content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: s } }); });
   if (textMode){
-    const list = items.map(it => `#${parseInt(it.id)}: ${num(it.t0)}-${num(it.t1)} s, from the ${clip(it.from, 20) || "file"}: "${clip(it.text, 300)}"`).join("\n");
+    const list = items.map(it => `#${parseInt(it.id)}: ${num(it.t0)}-${num(it.t1)} s, from the ${clip(it.from, 20) || "file"}: ` + (String(it.text || "").trim()
+      ? `"${clip(it.text, 300)}"` : `(the file doesn't include the words: answer "shown" if added on-screen text is visible, "missing" if not, and give what it says in seen_text)`)).join("\n");
     content.push({ type: "text", text: `<golden_edit>length ${num(body.duration)} s</golden_edit>\n\n<expected_text>\n${list}\n</expected_text>` });
   } else {
     const list = items.map(it => `#${parseInt(it.id)}: golden edit ${num(it.t0)}-${num(it.t1)} s. The ${clip(it.kind, 8) || "file"} says: ${clip(it.clip, 120)} from ${num(it.s0)} s to ${num(it.s1)} s at ${num(it.speed)}x speed. Measured: ${clip(it.found, 300)}`).join("\n");
