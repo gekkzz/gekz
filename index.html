@@ -4605,6 +4605,8 @@ async function fcRun(){
   if (!task){ fcStat("Pick a task first (or Manual, for files you upload yourself).", true); return; }
   if (!v.gold){ fcStat("Upload the golden edit first.", true); return; }
   if (!v.clips.length){ fcStat("Upload the source clips first: each shot is checked against them.", true); return; }
+  /* the password is asked for up front, so a check can run start to finish unattended, even if Claude ends up needed */
+  if (!tcPass){ fcPending = true; $("fcPw").hidden = false; $("fcPwIn").focus(); fcStat("Enter the check password to start. The check then runs to the end on its own (Claude is only used if something needs a look).", true); return; }
   fcBusy = true; fcCtl = new AbortController(); const sig = fcCtl.signal;
   $("fcRun").disabled = true; $("fcStop").hidden = false; $("fcPw").hidden = true;
   const mine = () => cur === task, prog = m => { if (mine()) fcStat(m + "…"); };
@@ -5424,7 +5426,12 @@ function fcRender(){
 }
 $("fcRun").addEventListener("click", () => fcRun());
 $("fcStop").addEventListener("click", () => { if (fcCtl) fcCtl.abort(); });
-$("fcPw").addEventListener("submit", e => { e.preventDefault(); const v = $("fcPwIn").value; if (!v) return; tcPass = v; $("fcPwIn").value = ""; $("fcPw").hidden = true; fcPending = false; fcRun(); });
+$("fcPw").addEventListener("submit", async e => { e.preventDefault(); const v = $("fcPwIn").value; if (!v) return;
+  /* checked against the site right away (a wrong password is caught now, not halfway through the check) */
+  fcStat("Checking the password…");
+  try { const r = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json", "x-check-password": v }, body: "{}" });
+    if (r.status === 401){ $("fcPwIn").value = ""; $("fcPwIn").focus(); fcStat("Wrong password. Try again.", true); return; } } catch (_) {}   /* offline or not set up: the check runs, and says so if Claude can't be reached */
+  tcPass = v; $("fcPwIn").value = ""; $("fcPw").hidden = true; fcPending = false; fcRun(); });
 $("fcOut").addEventListener("click", e => { const b = e.target.closest(".fclink"); if (!b) return; const g = V().gold; if (g) g.player.seekTo(+b.dataset.t, true, b.dataset.end ? +b.dataset.end : null); });
 
 /* ---------- Side by Side: two halves, each showing the rubric, a source clip, the golden edit or the generated video ---------- */
