@@ -30,6 +30,7 @@ You get:
 - LEFT-OUT PARTS (may be empty): stretches of the source clips that sit between parts the edit uses but were cut out, with frames from each on the "Left-out parts" sheets (labelled S1, S2...).
 - ADDED SOUND (measured by comparing the edit's audio with the source clips' audio at the matched moments): sounds in the edit that are not in the source clips (added sound effects, music or voice), each with the labels a sound-recognition model gave it and their confidence; and stretches where the clips' own sound was muted.
 - AUDIO: a spectrogram image (top strip: loudness over time, shaded where speech was detected; below: frequencies 0 to 4 kHz over time) and a few loudness numbers, for deciding whether music is present.
+- PROJECT FILES (may be empty): facts from the editor's own project. CAPTIONS FILE lines are the exact wording of captions in the edit (use that wording exactly when the frames show them). MUSIC FILES only confirm that music or sound effects were added (never name the files). SOUND-ONLY CLIPS sit on a switched-off video track: they are heard (for example a voiceover over other footage) but never seen, so never ask for their picture. EFFECTS such as Dynamic Zoom mark shots with a gradual zoom or pan: describe it as a slow push-in or pull-back only when the frames agree.
 - ORIGINAL PROMPT: the prompt currently on the task, which may be inaccurate or empty.
 - MULTI-TAKE NOTES (may be empty): a reviewer's notes on moments in the raw clips where the creator recorded several takes, often saying which takes are acceptable, preferred or not acceptable. They may mention clip numbers and times.
 - REVIEWER FEEDBACK (may be empty): comments on earlier versions of your prompts (shown as PREVIOUS PROMPTS), for example a caption or detail you hallucinated. Feedback is listed oldest first and all of it still applies.
@@ -89,6 +90,18 @@ REVISION MODE (this request): you are EDITING the PREVIOUS PROMPTS, not writing 
 - All content rules still apply to the edited part (no timestamps or clip numbers, captions word for word with their look, measured facts only).
 - If the previous merged prompt is empty, keep merged_prompt empty. Keep requirements, captions, music and voiceover consistent with the edited prompts, changing them only where the edit does.
 - feedback_applied: for the latest feedback item, say exactly what you changed (quote the old and new wording briefly); for earlier items, "still satisfied".`;
+
+/* word limits: the client asked for a very short prompt. These override the completeness rules above. */
+const LIMIT = (lo, hi) => `
+
+WORD LIMIT (this request): new_prompt and merged_prompt must each be ${lo ? `between ${lo} and ${hi}` : `${hi} or fewer`} words (every word counts; "$3", "40-50s" and "MINISO" are one word each). This limit OVERRIDES the rules above that ask for every caption word for word, every punch-in, every spoken line, the opening paragraph, reasons and context: there is no room for them.
+- Write one or two compact sentences in the creator's voice (first person, casual, but no filler, greetings or explanations).
+- Keep, in this order of priority: the orientation and the length range; what the video is (the subject or product, with its name if readable on screen); the main editing techniques the edit really uses, generalized into short phrases ("jump cuts", "punch-ins", "a slow push-in", "a sped-up time-lapse", "slow motion", "a transition", "keep our talking", "background music", "voiceover"); the on-screen text summarized by its style ("white outlined captions", "playful text") rather than quoted, unless one short key caption fits; and, if room is left, the ending or the takeaway.
+- Drop shot-by-shot order, exact caption wording, and the anchoring of each edit to a line. Group repeated techniques into one phrase.
+- Everything stated must still be true of the golden edit: never invent, never use timestamps, seconds marks or clip numbers.
+- merged_prompt: the same limit. Keep what the original prompt and the golden edit agree on, prefer the golden edit where they differ, and keep the original's intent or framing when it fits in the limit.
+- The other fields (requirements, captions, music, voiceover, merge notes) stay complete as usual: the limit applies only to the two prompts.`;
+const countWords = t => (String(t || "").trim().match(/\S+/g) || []).length;
 
 const SCHEMA = {
   type: "object",
@@ -167,6 +180,14 @@ export default async function handler(req, res) {
   const multi = typeof body.multi === "string" ? body.multi.trim().slice(0, MAX_PROMPT_CHARS) : "";
   const feedback = (Array.isArray(body.feedback) ? body.feedback : []).filter(f => typeof f === "string" && f.trim()).slice(-20).map(f => f.trim().slice(0, 2000));
   const revise = body.mode === "revise";
+  const words = body.words === "25" ? [0, 25] : body.words === "50" ? [25, 50] : null;
+  const pj = body.project && typeof body.project === "object" ? body.project : null;
+  let pjTxt = "(none uploaded)";
+  if (pj){ const c = Array.isArray(pj.captions) ? pj.captions.slice(0, 120) : [], m = Array.isArray(pj.music) ? pj.music.slice(0, 12) : [], h = Array.isArray(pj.hidden) ? pj.hidden.slice(0, 40) : [], e = Array.isArray(pj.effects) ? pj.effects.slice(0, 40) : [];
+    pjTxt = [`captions file: ${c.length ? "\n" + c.map(x => `${num(x.t0, 2)}-${num(x.t1, 2)} s: "${String(x.text || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 200)}"`).join("\n") : "(none)"}`,
+      `music files: ${m.length ? m.length + " sound or music file(s) in the project" : "(none)"}`,
+      `sound-only clips (switched-off video track: heard, not seen): ${h.length ? "\n" + h.map(x => `${num(x.r0, 2)}-${num(x.r1, 2)} s: ${cl(x.clip)}`).join("\n") : "(none)"}`,
+      `effects: ${e.length ? "\n" + e.map(x => `${num(x.r0, 2)}-${num(x.r1, 2)} s: ${cl(x.what)} on ${cl(x.clip)}`).join("\n") : "(none)"}`].join("\n"); }
   const prev = body.previous || {}, prevNew = typeof prev.new_prompt === "string" ? prev.new_prompt.slice(0, MAX_PROMPT_CHARS) : "", prevMerged = typeof prev.merged_prompt === "string" ? prev.merged_prompt.slice(0, MAX_PROMPT_CHARS) : "";
 
   const t = body.transcript;
@@ -201,6 +222,7 @@ export default async function handler(req, res) {
   content.push({ type: "text", text:
     `<video>\nlength: ${num(v.duration)} s; size: ${parseInt(v.width) || "?"}x${parseInt(v.height) || "?"} (${(+v.height > +v.width) ? "vertical" : "horizontal"}); frames shown: ${parseInt(v.frames) || "?"}\n</video>\n\n`
     + `<shot_changes>\n${shotTxt}\n</shot_changes>\n\n<slow_zooms>\n${zoomTxt}\n</slow_zooms>\n\n<timeline>\n${tlTxt}\n</timeline>\n\n<source_map>\n${srcTxt}\n</source_map>\n\n<edl>\n${edlTxt}\n</edl>\n\n<editor_titles>\n${titleTxt}\n</editor_titles>\n\n<left_out_parts>\n${skipTxt}\n</left_out_parts>\n\n<added_sound>\n${addTxt}\n</added_sound>\n\n<transcript>\n${transcript}\n</transcript>\n\n<audio>\n${audioLines.join("\n")}\n</audio>\n\n`
+    + `<project_files>\n${pjTxt}\n</project_files>\n\n`
     + `<original_prompt>\n${prompt || "(empty)"}\n</original_prompt>\n\n`
     + `<multi_take_notes>\n${multi || "(empty)"}\n</multi_take_notes>\n\n`
     + (feedback.length
@@ -218,7 +240,7 @@ export default async function handler(req, res) {
         max_tokens: 16000,
         thinking: { type: "adaptive" },
         output_config: { effort: EFFORT, format: { type: "json_schema", schema: SCHEMA } },
-        system: revise ? SYSTEM + REVISE : SYSTEM,
+        system: (revise ? SYSTEM + REVISE : SYSTEM) + (words ? LIMIT(words[0], words[1]) : ""),
         messages: [{ role: "user", content }]
       })
     });
@@ -242,6 +264,21 @@ export default async function handler(req, res) {
   const text = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   const report = safeJSON(text);
   if (!report) return res.status(502).json({ error: "The model's reply could not be read.", meta });
+  /* a prompt over the word limit gets one quick, text-only tightening pass (no images, so it's cheap) */
+  if (words){
+    for (const k of ["new_prompt", "merged_prompt"]){
+      const t0 = report[k]; if (!t0 || countWords(t0) <= words[1]) continue;
+      try {
+        const r2 = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+          body: JSON.stringify({ model: MODEL, max_tokens: 1200, output_config: { effort: "low" }, system: "You shorten a video-editing prompt to a word limit. Keep the creator's first-person voice, the orientation and length range, the subject, and the main editing techniques (generalized), then the on-screen text style and the takeaway if room is left. Never add anything new. Reply with the shortened prompt only.",
+            messages: [{ role: "user", content: `Shorten to ${words[0] ? `between ${words[0]} and ${words[1]}` : `${words[1]} or fewer`} words:\n\n${t0}` }] }) });
+        const d2 = await r2.json().catch(() => null); const out = d2 && (d2.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim();
+        if (r2.ok && out && countWords(out) < countWords(t0)){ report[k] = out.replace(/^["']|["']$/g, "");
+          const u2 = d2.usage || {}; meta.input_tokens += u2.input_tokens || 0; meta.output_tokens += u2.output_tokens || 0; meta.cost_usd += ((u2.input_tokens || 0) * PRICE_IN + (u2.output_tokens || 0) * PRICE_OUT) / 1e6; }
+      } catch (_) {}
+    }
+    meta.words = { limit: words, new_prompt: countWords(report.new_prompt), merged_prompt: countWords(report.merged_prompt) };
+  }
   return res.status(200).json({ report, meta });
 }
 
