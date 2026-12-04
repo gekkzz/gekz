@@ -3304,6 +3304,7 @@ async function pjRead(src, sig){
     if (/\.srt$/i.test(e.name) && e.size < 2e6){ P.srts.push(e); continue; }
     if (PJ_AUDIO.test(e.name) && e.size < 4e8){ P.music.push(e); continue; }
     if (/\.(drp|prproj|fcpbundle|drt|aep|veg)$/i.test(e.name) || /\.fcpbundle\//i.test(e.path)){ if (!P.project.includes(e.name)) P.project.push(e.name);
+      if (/\.drp$/i.test(e.name) && e.size < 2e8 && !P.resolve){ try { P.resolve = await pjResolve(await e.get()); } catch (_) {} }
       if (/\.prproj$/i.test(e.name) && e.size < 2e8 && !P.premiere){ try { P.premiere = await pjPremiere(await e.get()); P.premiere.name = e.name; } catch (err) { P.premiereErr = err.message || String(err); } }
       continue; }
     if (/\.edl$/i.test(e.name) && e.size < 5e6){ (P.edls = P.edls || []).push(e); continue; }
@@ -3363,6 +3364,22 @@ async function pjPremiere(buf){
     if (isFinite(r0) && r1 > r0) items.push({ r0, r1, name, fx });
   });
   return { items };
+}
+/* a DaVinci Resolve project (.drp, itself a zip): its timeline lists every clip with where it sits; a clip with effect
+   settings stored (Dynamic Zoom, a transform, ...) carries a compressed block there. What the settings are isn't
+   readable, but which shots have them is, and Resolve's XML / EDL exports leave Dynamic Zoom out. */
+async function pjResolve(buf){
+  const R = pjBlobReader(new Blob([buf])), list = await pjZipList(R), items = [];
+  for (const en of list.filter(e => /SeqContainer\/.*\.xml$/i.test(e.path))){
+    const doc = new DOMParser().parseFromString(new TextDecoder().decode(await pjZipRead(R, en)), "application/xml"); if (doc.querySelector("parsererror")) continue;
+    doc.querySelectorAll("*").forEach(el => { const kids = [...el.children], get = n => { const k = kids.find(c => c.tagName === n); return k ? k.textContent.trim() : ""; };
+      const name = get("Name"), st = get("Start"), du = get("Duration"); if (!name || !st || !du || !kids.some(c => c.tagName === "MediaFilePath")) return;
+      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(get("EffectFiltersBA")) }); });
+  }
+  if (!items.length) return null;
+  const s0 = Math.min(...items.map(i => i.start)), fps = [24, 25, 30, 50, 60, 23.976, 29.97].find(f => Math.abs(s0 / 3600 - f) < 0.01);   /* timelines start at 1:00:00:00 */
+  if (!fps) return null;
+  return { fps, items: items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx })) };
 }
 /* the Premiere project's total scale (%) for a shot at a source time: Motion x every Transform, keyframes interpolated */
 function pjPrScale(PR, r, s){
@@ -5224,7 +5241,9 @@ async function fcRun(){
           /* measured as not really zoomed: just the right footage (the first look had been unsure) */
           if (r.inScaled && !r.shifted){ r.shifted = true; f.shots.scaled--; f.shots.ok++; }
           f.notes.push("Shot " + r.idx + " (" + fcGR(r.r0, r.r1) + ") is the right footage."); continue;
-        } else { it.ok = true; it.found = true; shift(); }
+        } else { it.ok = true; it.found = true; shift();
+          const RV = P && P.resolve, ri = RV && RV.items.find(x => Math.abs(x.r0 - r.r0) < 0.06 && Math.abs(x.r1 - r.r1) < 0.06 && tsNormName(x.name) === tsNormName(r.clip || ""));
+          if (ri && ri.fx) it.resolveFx = true; }
         it.meas = meas.map(m => +m.toFixed(2));
         if (!it.file && meas.length === 2 && Math.abs(Math.log(meas[1] / meas[0])) >= Math.log(1.05)) it.slow = true;
         f.zoom.list.push(it);
@@ -5236,7 +5255,8 @@ async function fcRun(){
         const m = it.meas, desc = arr => arr.length === 2 && Math.abs(Math.log(arr[1] / arr[0])) >= Math.log(1.05) ? (arr[1] > arr[0] ? "a slow zoom in from " : "a slow zoom out from ") + zf(arr[0]) + " to " + zf(arr[1]) : "zoomed " + zf(arr[arr.length - 1]);
         if (it.ok === null) f.notes.push(sh(it) + ": the zoom couldn't be measured (the golden frames didn't line up with the source clearly).");
         const pc = it => [...new Set(it.file.map(s => Math.round(s) + "%"))].join(" to ") + (it.parts && it.parts.length ? ": " + it.parts.join(", ") : "");
-        if (it.found) f.notes.push(sh(it) + " is the right footage, " + desc(m) + " in the golden edit" + (f.kind === "EDL" ? " (EDLs don't record zooms)." : " (the XML doesn't record it, and there's no Premiere project to check against)."));
+        if (it.found && it.resolveFx) f.notes.push(sh(it) + " is the right footage, " + desc(m) + " in the golden edit, matching an effect the Resolve project has on this shot (most likely Dynamic Zoom, which Resolve's " + f.kind + " export leaves out).");
+        else if (it.found) f.notes.push(sh(it) + " is the right footage, " + desc(m) + " in the golden edit" + (f.kind === "EDL" ? " (EDLs don't record zooms)." : " (the XML doesn't record it, and there's no project file to check against)."));
         else if (it.more) f.notes.push(sh(it) + " is " + desc(m) + " in the golden edit, more than " + it.src + "'s " + pc(it) + " (" + desc(it.exp) + "): probably another zoom effect " + it.src + " doesn't record.");
         else if (it.ok){ /* back-to-back shots at the same zoom share one note */
           /* worded by the zoom the file gives (the measurement agrees within a few percent), so equal zooms group */
@@ -5384,7 +5404,7 @@ function fcProjCard(J, li){
     + (J.notes.length ? '<details class="csmeta"><summary>Notes in the folder (' + J.notes.length + ")</summary><ul>" + J.notes.map(n => "<li><b>" + esc(n.name) + ":</b> " + esc(n.text) + "</li>").join("") + "</ul></details>" : "") + "</div>";
 }
 /* notes split in two: what's worth a look first, and the confirmations (shots, zooms and effects that check out) */
-const FC_OK_NOTE = /is the right footage\.$|text is on screen, reading|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
+const FC_OK_NOTE = /is the right footage\.$|matching an effect the Resolve project has|text is on screen, reading|, matching (the|its)|as the (XML|EDL) says|checked together, and they match|match(es)? the moment the file names|frames match the source at that framing|converted automatically and checked/;
 function fcNotesHtml(notes){
   const ok = notes.filter(n => FC_OK_NOTE.test(fcPlain(n))), look = notes.filter(n => !ok.includes(n)), li = n => "<li>" + fcLinks(esc(n)) + "</li>";
   return (look.length ? '<details class="csmeta"><summary>Notes (' + look.length + ")</summary><ul>" + look.map(li).join("") + "</ul></details>" : "")
@@ -5405,8 +5425,8 @@ function fcRender(){
     ];
     if ((f.trans || []).length){ const tr = f.trans, seen = tr.filter(t => t.seen).length, no = tr.filter(t => t.seen === false).length;
       facts.push(li(no ? "bad" : seen === tr.length ? "ok" : "warn", "Transitions: " + tr.length + " (" + tr.map(t => fcGR(t.r0, t.r1) + " " + esc(fcTrName(t))).join("; ") + ")" + (seen === tr.length ? (tr.length === 1 ? ", seen" : ", all seen") + " in the golden edit" : (seen ? "; " + seen + " seen in the golden edit" : "") + (no ? "; " + no + " not there" : "") + (tr.length - seen - no ? "; " + (tr.length - seen - no) + " can't be told (see Notes)" : "")))); }
-    if (f.zoom && f.zoom.list.length){ const Z = f.zoom.list, more = Z.filter(z => z.more).length, okP = Z.filter(z => z.ok && !z.found && !z.more && z.src === "the Premiere project").length, ok = Z.filter(z => z.ok && !z.found && !z.more && z.src !== "the Premiere project").length, fd = Z.filter(z => z.found).length, bad = Z.filter(z => z.ok === false).length, un = Z.filter(z => z.ok === null).length, sl = Z.filter(z => z.slow).length;
-      facts.push(li(bad ? "bad" : un || more || (fd && f.kind === "XML") ? "warn" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", okP ? okP + " match the Premiere project's zoom" + (f.kind === "XML" ? " (the XML export leaves these out)" : "") : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
+    if (f.zoom && f.zoom.list.length){ const Z = f.zoom.list, rfx = Z.filter(z => z.found && z.resolveFx).length, more = Z.filter(z => z.more).length, okP = Z.filter(z => z.ok && !z.found && !z.more && z.src === "the Premiere project").length, ok = Z.filter(z => z.ok && !z.found && !z.more && z.src !== "the Premiere project").length, fd = Z.filter(z => z.found && !z.resolveFx).length, bad = Z.filter(z => z.ok === false).length, un = Z.filter(z => z.ok === null).length, sl = Z.filter(z => z.slow).length;
+      facts.push(li(bad ? "bad" : un || more || (fd && f.kind === "XML") ? "warn" : "ok", "Zoom: " + Z.length + " zoomed shot" + (Z.length === 1 ? "" : "s") + (sl ? " (" + sl + " slow zoom" + (sl === 1 ? "" : "s") + ")" : "") + ": " + [ok ? ok + " match the " + f.kind + "'s zoom" : "", rfx ? rfx + " explained by effects in the Resolve project (the " + f.kind + " export leaves " + (rfx === 1 ? "it" : "them") + " out)" : "", okP ? okP + " match the Premiere project's zoom" + (f.kind === "XML" ? " (the XML export leaves these out)" : "") : "", more ? more + " zoomed more than the XML says (see Notes)" : "", fd ? fd + " measured in the golden edit (" + (f.kind === "EDL" ? "EDLs don't record zoom" : "not in the XML") + ")" : "", bad ? bad + " don't match" : "", un ? un + " couldn't be measured" : ""].filter(Boolean).join("; "))); }
     if (f.speed && f.speed.changed + f.speed.bad){ const S = f.speed, sp = [...new Set(S.list.map(x => x.toFixed(2).replace(/\.?0+$/, "") + "x"))].sort((a, b) => parseFloat(a) - parseFloat(b)).join(", ");
       /* not a warning when nothing disagrees: a shot that's too short or too still to measure isn't a problem */
       facts.push(li(S.bad ? "bad" : "ok", "Speed: the " + f.kind + " plays " + S.changed + " shot" + (S.changed === 1 ? "" : "s") + " faster or slower than normal (" + sp + "): " + [S.ok ? S.ok + " confirmed by the golden edit's picture or sound" : "", S.unsure ? S.unsure + " too short or too still to measure, nothing disagrees" : "", S.bad ? S.bad + " at a different speed in the golden edit" : ""].filter(Boolean).join("; "))); }
