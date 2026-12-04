@@ -665,7 +665,7 @@ td.id{width:64px}
         <button class="btn" id="fcStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0"><span class="lbl">Upload EDL</span><input id="fcEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
         <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
-        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project</span><input id="fcProjIn" type="file" multiple hidden></label>
+        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project File</span><input id="fcProjIn" type="file" multiple hidden></label>
       </div>
       <span class="tsstat fcstat" id="fcStat" aria-live="polite">Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.</span>
       <form id="fcPw" class="tcpw tspw" hidden><label for="fcPwIn">Check password</label><input id="fcPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Check Files</button></form>
@@ -4003,10 +4003,10 @@ $("tsRun").addEventListener("click", tsStart);
 /* Upload EDL button: green when this task has an EDL (a golden_edit_edl link in the sheet, or one uploaded here), red when not */
 function tsEdlBtn(){
   document.querySelectorAll(".tsproj").forEach(x => { const up = !!(cur && cur.projUpload), link = !!(cur && sc(cur.n, "proj").trim());
-    x.classList.toggle("has", up || link); x.classList.remove("none");
-    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project";
+    x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);   /* red until a project is loaded, like the EDL and XML buttons */
+    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project File";
     x.title = up ? "Project folder uploaded (" + cur.projUpload.name + "). Click or drop another to replace it." : link ? "Project folder found in the sheet (MEGA). Click or drop a folder to use a different one."
-      : "Upload the editor's project files: a zipped folder, a dropped folder, or loose files (several at once, or one after another). Captions (.srt), music, a Premiere project and any EDL / XML are used; anything else is ignored. Optional."; });
+      : "Upload the editor's project files: a zipped folder, a dropped folder, or loose files (several at once, or one after another). Captions (.srt), music, a Premiere project and any EDL / XML are used; videos inside a folder are skipped, and video files can't be added on their own here. Optional."; });
   document.querySelectorAll(".tsxml").forEach(x => { const up = !!(cur && (cur.xmlUpload || (cur.proj && cur.proj.xml))), link = !!(cur && sc(cur.n, "xml").trim());
     x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);
     x.querySelector(".lbl").textContent = up || link ? "XML Found" : "Upload XML";
@@ -4042,13 +4042,17 @@ $("fcEdlIn").addEventListener("change", e => tsEditUpload(e, "edl", fcStat));
 /* Upload Project: a zip, several files, or a folder dropped on the button */
 async function pjUpload(files, label){
   if (!cur || !files.length) return; const t = cur;
+  /* video files picked one by one aren't project files (source clips and the golden edit have their own buttons);
+     videos inside a folder or zip are just skipped when it's read */
+  const vids = files.filter(f => !/\//.test(f.path || "") && PJ_VIDEO.test(f.file.name)); files = files.filter(f => !vids.includes(f));
+  if (!files.length){ fcStat("Video files can't be added here: use Upload Source Clips / Upload Golden Edit for videos. This button takes the editor's project files (a zipped folder, captions, music, the project file, EDL / XML).", true); return; }
   /* files can come in one go or a few at a time (a .drp now, the captions later): each upload adds to the project */
   const prev = (t.projUpload && t.projUpload.files) || [], merged = prev.filter(p => !files.some(q => (q.path || q.file.name) === (p.path || p.file.name))).concat(files);
   t.projUpload = { files: merged, name: merged.length === 1 ? (label || merged[0].file.name) : merged.length + " files" }; delete t.proj;
   fcStat("Reading the project folder…");
   try { const P = await pjGet(t, null); if (cur !== t) return;
     const bits = [P.edl ? "an EDL" : "", P.xml ? "an XML" : "", P.srt ? "captions (" + P.srt.cues.length + ")" : "", P.music.length ? P.music.length + " sound file" + (P.music.length === 1 ? "" : "s") : "", P.project.length ? "the project file" : ""].filter(Boolean);
-    fcStat("Project loaded: " + (bits.join(", ") || "nothing the check uses") + (P.videos.length ? "; " + P.videos.length + " video" + (P.videos.length === 1 ? "" : "s") + " in it skipped" : "") + ". Press Check Files.");
+    fcStat("Project loaded: " + (bits.join(", ") || "nothing the check uses") + (P.videos.length ? "; " + P.videos.length + " video" + (P.videos.length === 1 ? "" : "s") + " in it skipped" : "") + (vids.length ? "; " + vids.length + " video file" + (vids.length === 1 ? "" : "s") + " left out (videos go in Upload Source Clips / Upload Golden Edit)" : "") + ". Press Check Files.");
   } catch (err) { delete t.projUpload; delete t.proj; if (cur === t) fcStat("That project couldn't be read (" + (err.message || err) + ").", true); }
   tsEdlBtn();
 }
