@@ -665,7 +665,7 @@ td.id{width:64px}
         <button class="btn" id="fcStop" hidden>Stop</button>
         <label class="btn tsedl" tabindex="0"><span class="lbl">Upload EDL</span><input id="fcEdlIn" type="file" accept=".edl,.txt,.zip" hidden></label>
         <label class="btn tsedl tsxml" tabindex="0"><span class="lbl">Upload XML</span><input id="fcXmlIn" type="file" accept=".xml,.fcpxml,.txt,.zip" hidden></label>
-        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project File</span><input id="fcProjIn" type="file" multiple hidden></label>
+        <label class="btn tsedl tsproj" tabindex="0" title="Upload the editor's project folder as a zip (or drop the folder here): captions (.srt), music and any EDL / XML inside are used"><span class="lbl">Upload Project Files</span><input id="fcProjIn" type="file" multiple hidden accept=".zip,.dra,.drp,.drt,.prproj,.fcpxml,.fcpxmld,.xml,.edl,.srt,.vtt,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.ogg,.caf,.txt,.md"></label>
       </div>
       <span class="tsstat fcstat" id="fcStat" aria-live="polite">Checks that the EDL and XML really belong to this golden edit: its length, every cut point, and every shot against its source clip.</span>
       <form id="fcPw" class="tcpw tspw" hidden><label for="fcPwIn">Check password</label><input id="fcPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit">Check Files</button></form>
@@ -4011,7 +4011,7 @@ $("tsRun").addEventListener("click", tsStart);
 function tsEdlBtn(){
   document.querySelectorAll(".tsproj").forEach(x => { const up = !!(cur && cur.projUpload), link = !!(cur && sc(cur.n, "proj").trim());
     x.classList.toggle("has", up || link); x.classList.toggle("none", !!cur && !up && !link);   /* red until a project is loaded, like the EDL and XML buttons */
-    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project File";
+    x.querySelector(".lbl").textContent = up || link ? "Project Found" : "Upload Project Files";
     x.title = up ? "Project folder uploaded (" + cur.projUpload.name + "). Click or drop another to replace it." : link ? "Project folder found in the sheet (MEGA). Click or drop a folder to use a different one."
       : "Upload the editor's project files: a zipped folder, a dropped folder, or loose files (several at once, or one after another). Captions (.srt), music, a Premiere project and any EDL / XML are used; videos inside a folder are skipped, and video files can't be added on their own here. Optional."; });
   document.querySelectorAll(".tsxml").forEach(x => { const up = !!(cur && (cur.xmlUpload || (cur.proj && cur.proj.xml))), link = !!(cur && sc(cur.n, "xml").trim());
