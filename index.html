@@ -2544,7 +2544,7 @@ const rrProg = (() => {
     running(id){ return !!S[id]; },
     /* a job that works out its own share (the clip scan) */
     set(id, v){ const P = S[id]; if (P){ P.set = Math.min(0.99, Math.max(0, v)); paint(id); } },
-    end(id){ const had = !!S[id]; delete S[id]; paint(id); if (had && document.hidden) doneMark = "\u2713 Done"; title(); sleep(); },
+    end(id){ setTimeout(rrStoreShow, 500); const had = !!S[id]; delete S[id]; paint(id); if (had && document.hidden) doneMark = "\u2713 Done"; title(); sleep(); },
     text(id, txt, err){ const e = $(id); if (!e) return; const P = S[id];
       if (P){ P.up = Date.now(); if (!err && !/^(Done|Stopped)\b/.test(txt)) P.txt = txt; }
       if (P && P.task === cur){ P.err = !!err; if (/^(Done|Stopped)\b/.test(txt)){ delete S[id]; if (document.hidden) doneMark = /^Done/.test(txt) ? "\u2713 Done" : ""; sleep(); }
@@ -2564,7 +2564,30 @@ let RR_CODE = null; const rrCode = () => RR_CODE || (RR_CODE = (() => { try { re
 const rrVid = x => !x ? "" : x.url && !x.url.startsWith("blob:") ? x.url : "f:" + (x.name || "") + ":" + (x.size || (x.blob && x.blob.size) || 0);
 const rrKey = k => "meas:" + RR_MV + ":" + (/^(fc|ts):/.test(k) ? rrCode() + ":" : "") + k;
 const rrMeasGet = async k => { const c = await kvGet(rrKey(k)); return c && c.v !== undefined && Date.now() - c.at < 3 * 864e5 ? c.v : undefined; };
-const rrMeasPut = (k, v) => kvSet(rrKey(k), { v, at: Date.now() });
+/* a write that reports whether it worked (a full browser storage refuses it) */
+const kvPut = (k, v) => kvOpen().then(db => new Promise(res => { try { const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(v, k);
+  tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = tx.onabort = () => { db.close(); res(false); }; } catch (_) { db.close(); res(false); } }), () => false);
+/* the oldest saved readings removed (all but the newest `keep`), to make room */
+const rrMeasPrune = keep => kvOpen().then(db => new Promise(res => { try { const tx = db.transaction("kv", "readwrite"), st = tx.objectStore("kv"), all = [];
+  st.openCursor().onsuccess = e => { const c = e.target.result; if (c){ if (String(c.key).startsWith("meas:")) all.push([c.key, (c.value && c.value.at) || 0]); c.continue(); return; }
+    all.sort((a, b) => b[1] - a[1]).slice(keep).forEach(([k]) => st.delete(k)); };
+  tx.oncomplete = tx.onerror = tx.onabort = () => { db.close(); res(); }; } catch (_) { db.close(); res(); } }), () => {});
+let rrStoreFull = false;
+/* saving: when the browser's storage is nearly full (over 80% of what it allows this site), the oldest readings make way;
+   if a save is still refused, the oldest are cleared and it's tried once more; if that fails too, the job's results say
+   so (everything else works, it just can't skip the reading next time) */
+const rrMeasPut = async (k, v) => {
+  try { const e = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; if (e && e.quota && e.usage > 0.8 * e.quota) await rrMeasPrune(20); } catch (_) {}
+  if (await kvPut(rrKey(k), { v, at: Date.now() })) return true;
+  await rrMeasPrune(4); if (await kvPut(rrKey(k), { v, at: Date.now() })) return true;
+  rrStoreFull = true; return false; };
+const rrStoreNote = () => rrStoreFull ? "the browser's storage for this site is full, so this run's readings couldn't be saved for next time (nothing else is affected; Clear Cache frees the space)" : "";
+/* how much this app keeps in the browser, shown on the Clear Cache button */
+async function rrStoreShow(){ try { const b = $("clearCache"), e = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; if (!b || !e) return;
+  const mb = e.usage / 1e6, txt = mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : Math.round(mb) + " MB";
+  b.textContent = mb >= 20 ? "Clear Cache (" + txt + ")" : "Clear Cache";
+  b.dataset.base = b.dataset.base || b.title; b.title = b.dataset.base + ". This app is using about " + txt + " of storage in this browser" + (e.quota ? " (" + Math.round(e.usage / e.quota * 100) + "% of what the browser allows it)" : "") + "."; } catch (_) {} }
+setTimeout(rrStoreShow, 1500);
 /* one heavy job at a time: the Prompt Builder, the EDL/XML Checker and the Clips Scanner each read whole videos, and two
    at once can run the browser out of memory. The first one started goes first; the next waits (its Stop still works)
    and starts on its own as soon as the first is past its video reading (waiting on Claude doesn't count). */
@@ -3470,6 +3493,7 @@ async function pjEntries(src, sig, warns){
 const pjPick = list => list.slice().sort((a, b) => { const s = x => (/final/i.test(x.name) ? 1e6 : 0) + (+((x.name.match(/(\d+)(?=\D*$)/) || [0, 0])[1]) || 0); return s(b) - s(a) || b.path.localeCompare(a.path); })[0];
 /* a read error in plain words: a file stored online only (OneDrive, iCloud, Dropbox) or moved after it was picked */
 function pjErrText(e){ const m = (e && (e.message || e.name)) || String(e);
+  if (/no video track/i.test(m)) return "it has no picture: it's a sound-only file (a voice memo or music saved as a video, say), so it can't be the source of any shot. If it's music or a voiceover, it belongs with the sound files";
   return /NotReadable|NotFound|could not be read|permission|requested file/i.test(m + " " + (e && e.name)) ? "the browser lost access to it: it's probably stored online only (OneDrive, iCloud or Dropbox) or was moved after it was picked. Make it available offline, or copy it to your desktop, and upload it again" : m; }
 async function pjRead(src, sig){
   const warns = [], all = await pjEntries(src, sig, warns), P = { label: src.label || src.name || "project", count: all.length, videos: [], notes: [], project: [], music: [], srts: [], other: 0, warns };
@@ -3562,8 +3586,18 @@ async function pjResolve(buf){
       const offClip = !!tr && own(tr, "Type") === "0" && (+get("Flags") & 2) === 2;
       /* Dynamic Zoom shows up as its own block in the effect data (08 76 38 04), readable even in the compressed form */
       const efx = get("EffectFiltersBA");
+      /* retiming: a clip with a speed change keeps a time map (MediaTimemapBA) whose keyframes run from the clip's media
+         laid out at the timeline's rate (x, seconds) to media time (y, seconds), starting from 0,0. One keyframe is a
+         steady speed; several with different slopes are a speed ramp. "In" is where the clip starts on that x scale
+         (timeline frames, with any fraction after the |). */
+      const tmh = get("MediaTimemapBA"), kfs = [];
+      if (/4b00650079006600720061006d00650073/i.test(tmh)){ const dbl = h => { const b = new Uint8Array(8); for (let q = 0; q < 8; q++) b[q] = parseInt(h.substr(q * 2, 2), 16); return new DataView(b.buffer).getFloat64(0, true); };
+        for (const m of tmh.matchAll(/0a1209([0-9a-f]{16})11([0-9a-f]{16})/gi)){ const x = dbl(m[1]), y = dbl(m[2]); if (isFinite(x) && isFinite(y)) kfs.push([x, y]); } }
+      const inRaw = get("In"), inF = inRaw ? +inRaw.split("|")[0] + (inRaw.includes("|") ? (() => { const h = inRaw.split("|")[1], b = new Uint8Array(8); for (let q = 0; q < 8; q++) b[q] = parseInt(h.substr(q * 2, 2), 16); const v = new DataView(b.buffer).getFloat64(0, true); return isFinite(v) && v >= 0 && v < 1 ? v : 0; })() : 0) : 0;
+      const pts = kfs.length && kfs[0][0] > 1e-6 ? [[0, 0], ...kfs] : kfs, slopes = pts.slice(1).map((p, q) => (p[1] - pts[q][1]) / Math.max(1e-9, p[0] - pts[q][0]));
+      const ramp = slopes.length >= 2 && Math.max(...slopes) > 1.02 * Math.min(...slopes) ? pts : null;
       const tf = /28b52ffd/i.test(efx) ? rvFx(efx) : null;
-      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(efx), dz: /08763804/i.test(efx) || !!(tf && tf.dz), off, offClip, tf }); });
+      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(efx), dz: /08763804/i.test(efx) || !!(tf && tf.dz), off, offClip, tf, ramp, inF }); });
   }
   if (!items.length) return null;
   const s0 = Math.min(...items.map(i => i.start)), fps = [24, 25, 30, 50, 60, 23.976, 29.97].find(f => Math.abs(s0 / 3600 - f) < 0.01);   /* timelines usually start at 1:00:00:00 */
@@ -3594,7 +3628,8 @@ function rvFx(hex){
     return res;
   } catch (_) { return null; }
 }
-function pjRvBuild(items, s0, fps){ const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, dz: i.dz, off: i.off, offClip: !!i.offClip && !i.off, tf: i.tf || null }));
+function pjRvBuild(items, s0, fps){ const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, dz: i.dz, off: i.off, offClip: !!i.offClip && !i.off, tf: i.tf || null,
+    ramp: i.ramp || null, inS: (i.inF || 0) / fps }));
   return { fps, items: all, hidden: all.filter(i => i.off), disabled: all.filter(i => i.offClip) }; }
 /* the Resolve project with its times in seconds; a timeline starting at 0 gets its frame rate from the golden edit's length */
 function pjRv(P, gdur){
@@ -4247,7 +4282,7 @@ async function tsRun(){
     if (M){ rrProg.start("tsStat", RRP_TS); prog(M.saved ? "Using the measurements of this golden edit saved earlier in this browser…" : "Using this session's measurements of the golden edit…"); }
     else { heavy = await rrHeavy.acquire("tsStat", prog, sig); rrProg.start("tsStat", RRP_TS); M = await measure(); heavy();
       const hs = rrProg.hidden("tsStat"); if (hs > 60) M.warn = (M.warn ? M.warn + " " : "") + "This tab was in the background for about " + Math.round(hs / 60) + " min while the videos were read, which can slow the browser's video reading down; if anything looks off, build again with the tab in front.";
-      if (!M.retry){ tsMeasured.set(mKey, M); rrMeasPut(sKey, M); } }   /* not kept when a step should be retried */
+      if (!M.retry){ tsMeasured.set(mKey, M); await rrMeasPut(sKey, M); if (rrStoreNote()){ M.warn = (M.warn ? M.warn + " " : "") + rrStoreNote().replace(/^t/, "T") + "."; rrStoreFull = false; } } }   /* not kept when a step should be retried */
     warn = M.warn;
     const { fr, sheets, spectro, transcript, audio, srcBody, skipSheets, shotsOut, zooms, project = null, textStyles = [] } = M;
     const t0 = Date.now(); prog("Asking Claude… 0s (usually under two minutes)");
@@ -4734,7 +4769,7 @@ async function csRun(only, full){
         scan = await csWorkerRun(blob, sig, prog, full);
       } catch (e) {
         if (e.name === "AbortError") throw e;
-        delete c.__cs; res[c.name] = { fid: csFileId(c), error: "Couldn't scan this clip: " + (e.message || e) + ".", at: Date.now() }; paint(); continue;
+        delete c.__cs; res[c.name] = { fid: csFileId(c), error: /no video track/i.test(e.message || "") ? "This clip " + pjErrText(e).replace(/^it /, "") + "." : "Couldn't scan this clip: " + pjErrText(e) + ".", at: Date.now() }; paint(); continue;
       }
       prog("Checking the audio…");
       const cands = scan.cands || [];
@@ -5052,6 +5087,9 @@ async function fcPlayCheck(vids){ const out = [];
   for (const x of [vids.gold, ...(vids.clips || [])].filter(Boolean)){
     /* a file picked from OneDrive/iCloud/Dropbox that isn't downloaded, or moved since: the browser can't read its bytes */
     if (x.blob && x.blob.slice){ try { await x.blob.slice(0, 1).arrayBuffer(); } catch (e) { out.push(stem(x.name) + " couldn't be read: " + pjErrText(e) + "."); continue; } }
+    /* a sound-only .mp4 / .mov (no picture at all) would otherwise be reported as a format the browser can't play */
+    if (x.blob && /\.(mp4|mov|m4v|3gp)$/i.test(x.name || "")){ try { await csWorker(x.blob, new AbortController().signal, () => {}, { infoOnly: true }); }
+      catch (e) { if (/no video track/i.test(e.message || "")){ out.push(stem(x.name) + " " + pjErrText(e).replace(/^it /, "") + "."); continue; } } }
     const m = await fcPlayable(x.url, x.name); if (m) out.push(m); }
   return out; }
 function fcPoolHold(){ fcPoolUsers++; let done = false; return () => { if (done) return; done = true; fcPoolUsers = Math.max(0, fcPoolUsers - 1); if (!fcPoolUsers) fcPoolClose(); }; }
@@ -5170,6 +5208,7 @@ async function fcRun(){
       }
     }
     const SB = new Array(clips.length).fill(null), srcTm = new Array(clips.length).fill(null);
+    const noSoundNote = () => { const n = srcTm.map((t, i) => t && t.noSound ? stem(clips[i].name) : null).filter(Boolean); if (n.length && GB) warn.push(n.join(", ") + (n.length === 1 ? " has" : " have") + " no sound track, so the sound of " + (n.length === 1 ? "its" : "their") + " shots wasn't compared (the pictures were checked as usual)"); };
     const srcs = new Array(clips.length).fill(null), pct = new Array(clips.length).fill(0), warn = [];
     const show = () => prog("Matching to source clips: reading " + clips.length + " clip" + (clips.length === 1 ? "" : "s") + " " + Math.round(pct.reduce((a, b) => a + b, 0) / clips.length * 100) + "%");
     let next = 0; const pool = Math.max(1, Math.min(clips.length, (csTune && csTune.w) || 3));
@@ -5179,9 +5218,11 @@ async function fcRun(){
         const cid = rrVid(c), sF = await rrMeasGet(cid + fpK), sB = GB ? await rrMeasGet(cid + ":bands") : null;
         /* the clip's frame timing (variable on most phones), read from its index */
         const timing = async b => { let t = await rrMeasGet(cid + ":tm"); if (t !== undefined) return t; if (!b) return null;
-          try { const x = await csWorker(b, sig, () => {}, { infoOnly: true }), i = x.info; t = i ? { timing: i.timing, fpsLo: i.fpsLo || 0, fpsHi: i.fpsHi || 0, fps: i.fps, ft: x.ftimes || null } : null; } catch (e) { if (e.name === "AbortError") throw e; t = null; }
+          try { const x = await csWorker(b, sig, () => {}, { infoOnly: true }), i = x.info; t = i ? { timing: i.timing, fpsLo: i.fpsLo || 0, fpsHi: i.fpsHi || 0, fps: i.fps, ft: x.ftimes || null, noSound: !i.audio } : null; } catch (e) { if (e.name === "AbortError") throw e; t = /no video track/i.test(e.message || "") ? { noPicture: true } : null; }
           rrMeasPut(cid + ":tm", t); return t; };
         if (sF && (!GB || sB !== undefined)){ srcs[ci] = sF; SB[ci] = sB || null; srcTm[ci] = await timing(c.blob || null); pct[ci] = 1; show(); continue; }
+        /* a sound-only file can't be a source of shots: said plainly, without trying to decode a picture it doesn't have */
+        if (c.blob){ const t0 = await timing(c.blob); if (t0 && t0.noPicture){ srcTm[ci] = t0; pct[ci] = 1; show(); continue; } }   /* said once, up front (fcPlayCheck) */
         try { const bytes = await tsBytes(c.url, sig, () => {}), bb = c.blob || new Blob([bytes]); srcTm[ci] = await timing(bb); srcs[ci] = await tsFingerprintRetry(bb, sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
           if (!srcs[ci].cov) rrMeasPut(cid + fpK, srcs[ci]);
           if (srcs[ci].cov) warn.push("this browser could only read " + stem(c.name) + " up to " + srcs[ci].cov.toFixed(1) + " s of " + srcs[ci].dur.toFixed(1) + " s, so shots from later in it weren't judged (press Check Files again to retry)");
@@ -5191,6 +5232,7 @@ async function fcRun(){
         pct[ci] = 1; show();
       }
     }));
+    noSoundNote();
     if (!srcs.some(Boolean)) throw new Error("None of the source clips could be read in this browser.");
     /* frame helpers on the golden edit's per-frame change list (D[i] = change from frame i-1 to frame i) */
     const fIdx = t => tsNear(DT, t + 0.25 / gfps);
@@ -5229,6 +5271,18 @@ async function fcRun(){
             if (ok >= 1 && fine >= 0.6 * Math.max(1, fine + bad) && (!best || ok > best.ok)) best = { c, ok }; }
           if (best){ use.forEach(e => { e.clipAs = e.clip; e.clip = best.c.name; }); claimed.add(nz(best.c.name));
             aliasNotes.push("The " + kind + " names \"" + n + "\", which isn't one of this task's files, but its shot" + (use.length === 1 ? "" : "s") + " match " + stem(best.c.name) + " frame for frame, so it's taken to be that clip (renamed when it was uploaded)."); } } }
+      /* a speed ramp in the Resolve project: an EDL can only give one speed per shot (its M2 line), so the shot is split
+         into the ramp's steady-speed sections, worked out from the project's time map, and checked section by section */
+      const rampNotes = [];
+      { const RVr = pjRv(P, gdur), rit = RVr ? RVr.items.filter(x => x.ramp) : [];
+        if (rit.length) ev = ev.flatMap(e => { if (e.ramp || e.gen) return [e];
+          const it = rit.find(x => tsNormName(x.name) === tsNormName(e.clip || "") && Math.abs(x.r0 - e.r0) < 0.1 && Math.abs(x.r1 - e.r1) < 0.1); if (!it) return [e];
+          const P2 = it.ramp, y = u => { let q = 1; while (q < P2.length - 1 && u > P2[q][0]) q++; const [x0, y0] = P2[q - 1], [x1, y1] = P2[q]; return y0 + (u - x0) * (y1 - y0) / Math.max(1e-9, x1 - x0); };
+          const u0 = it.inS, U = e.r1 - e.r0, off = e.s0 - y(u0), cuts = [u0, ...P2.map(p => p[0]).filter(x => x > u0 + 0.05 && x < u0 + U - 0.05), u0 + U];
+          if (cuts.length < 3) return [e];
+          const parts = cuts.slice(1).map((ub, q) => { const ua = cuts[q], sa = y(ua) + off, sb = y(ub) + off;
+            return { ...e, r0: e.r0 + (ua - u0), r1: e.r0 + (ub - u0), s0: sa, s1: sb, speed: (sb - sa) / Math.max(1e-6, ub - ua), rampOf: e.r0 }; });
+          rampNotes.push({ r0: e.r0, r1: e.r1, clip: e.clip, sp: parts.map(x => x.speed) }); return parts; }); }
       const E = { events: ev, fps: fileFps, blend };
       let rows = tsEdlCheck(E, G, srcs, clips);
       /* a variable-frame-rate clip (phone footage): editors that count its frames instead of reading its timestamps place
@@ -5542,6 +5596,7 @@ async function fcRun(){
         Object.entries(by).forEach(([nm, hs]) => res.notes.push(nm + " sits on a video track above the shots at " + hs.slice(0, 6).map(h => fcGR(h.r0, h.r1)).join(", ") + (hs.length > 6 ? " and " + (hs.length - 6) + " more" : "") + ", but " + how
           + " The " + kind + " export doesn't record that a track is off, so it lists " + nm + " as the picture there; the shots underneath were checked instead, and they're what the golden edit shows.")); };
       aliasNotes.forEach(n => res.notes.push(n));
+      rampNotes.forEach(h => res.notes.push(stem(h.clip) + " at " + fcGR(h.r0, h.r1) + " is speed-ramped in the Resolve project (" + h.sp.map(v => v.toFixed(2) + "\u00d7").join(" \u2192 ") + "). The " + kind + " can only give one speed for a shot, so it was checked against the project's ramp, section by section."));
       { const by = {}; vfrHits.forEach(h => { (by[stem(h.r.clip || clips[h.r.ci].name)] = by[stem(h.r.clip || clips[h.r.ci].name)] || []).push(h); });
         Object.entries(by).forEach(([nm, hs]) => { const tm = hs[0].tm;
           res.notes.push(nm + " was recorded at a variable frame rate" + (tm.fpsLo && tm.fpsHi > tm.fpsLo ? " (between about " + tm.fpsLo + " and " + tm.fpsHi + " frames a second)" : "") + ", which is normal for phones. At "
@@ -5584,7 +5639,8 @@ async function fcRun(){
       const unplay = await fcPlayCheck(v); if (unplay.length && mine()) fcStat(unplay.join(" "), true);
       M = await measureAll(); if (unplay.length) M.warn = unplay.concat(M.warn || []);
       const hs = rrProg.hidden("fcStat"); if (hs > 60) M.warn = (M.warn || []).concat("this tab was in the background for about " + Math.round(hs / 60) + " min while the videos were read, which can slow the browser's video reading down; if anything looks off, press Check Files again with the tab in front");
-      fcCache = { key, M: structuredClone(M) }; if (!hs || hs <= 60) rrMeasPut("fc:" + key, M); }
+      fcCache = { key, M: structuredClone(M) }; if (!hs || hs <= 60) await rrMeasPut("fc:" + key, M);
+      if (rrStoreNote()) M.warn = (M.warn || []).concat(rrStoreNote()); rrStoreFull = false; }
     /* past the video reading: the next queued job can start (the rest is mostly Claude and a few frames) */
     if (heavy) heavy();
     const { files, warn, gdur, aspect, srcDur = [], musicRes = [], edlAudioOnly = null } = M;
@@ -6181,15 +6237,20 @@ async function fcRun(){
   }
 }
 /* the project folder: what was found in it, captions and music */
-function fcProjCard(J, li){
+function fcProjCard(J, li, files){
   if (J.err) return '<div class="cscard"><div class="cshead"><span class="csname">Project folder</span><span class="csbadge unsure">Couldn\'t read</span></div><p class="fcnote">' + esc(J.err) + "</p></div>";
   const found = [J.edl ? "EDL (" + J.edl + (J.usedEdl ? ", used above" : "") + ")" : "", J.xml ? "XML (" + J.xml + (J.usedXml ? ", used above" : "") + ")" : "", J.srt ? "captions (" + J.srt + (J.srtNames.length > 1 ? "; " + (J.srtNames.length - 1) + " older version" + (J.srtNames.length > 2 ? "s" : "") + " ignored" : "") + ")" : "",
     J.music.length ? J.music.length + " sound file" + (J.music.length === 1 ? "" : "s") + " (" + J.music.join(", ") + ")" : "", J.project.length ? "project file (" + J.project.join(", ") + ")" : "", J.notes.length ? J.notes.length + " text note" + (J.notes.length === 1 ? "" : "s") : ""].filter(Boolean);
   const facts = [li("ok", "Found " + J.count + " file" + (J.count === 1 ? "" : "s") + ": " + (found.join("; ") || "nothing the check uses") + (J.videos ? "; " + J.videos + " video" + (J.videos === 1 ? "" : "s") + " skipped (not needed here)" : ""))];
   let bad = 0, warnN = 0;
   (J.warns || []).forEach(w => { warnN++; facts.push(li("warn", esc(w) + ".")); });
-  if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false).length; bad += n;
-    facts.push(li(n ? "bad" : "ok", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d" + (c.cl && c.cl.verdict === "different" ? " (the golden edit shows \u201c" + esc(c.cl.seen_text) + "\u201d)" : c.cl && c.cl.verdict === "missing" ? " (not on screen)" : "")).join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" + (L.some(c => c.cl) ? " with the same words" : "") : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " missing or worded differently in the golden edit" : "") + (L.length - y - n ? "; " + (L.length - y - n) + " can't be told" : "")))); }
+  /* a caption that's also a title in the EDL / XML, already flagged on that file's card: one flag, not two */
+  const nz = t => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const dupOf = c => { if (c.ok !== false) return null; const k = nz(c.text); if (!k) return null;
+    for (const f of files || []) for (const x of f.issues || []) if (x.type === "title" && Math.abs((x.t || 0) - c.t0) < 0.6 && nz(fcPlain(x.text)).includes(k)) return f.kind; return null; };
+  if (J.caps) J.caps.list.forEach(c => { c.dup = dupOf(c); });
+  if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false && !c.dup).length, nd = L.filter(c => c.dup).length; bad += n; warnN += nd;
+    facts.push(li(n ? "bad" : nd ? "warn" : "ok", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d" + (c.cl && c.cl.verdict === "different" ? " (the golden edit shows \u201c" + esc(c.cl.seen_text) + "\u201d)" : c.cl && c.cl.verdict === "missing" ? " (not on screen)" : "") + (c.dup ? " (the same text is flagged on the " + c.dup + " card, so it's counted once, there)" : "")).join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" + (L.some(c => c.cl) ? " with the same words" : "") : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " missing or worded differently in the golden edit" : "") + (nd ? "; " + nd + " flagged on the " + [...new Set(L.filter(c => c.dup).map(c => c.dup))].join(" / ") + " card instead" : "") + (L.length - y - n - nd ? "; " + (L.length - y - n - nd) + " can't be told" : "")))); }
   (J.musicRes || []).forEach(m => {
     if (m.err){ warnN++; facts.push(li("warn", "Sound file " + esc(m.name) + " couldn't be read" + (/NotReadable|could not be read|permission/i.test(m.err)
       ? ": the browser lost access to it. This usually means the file is stored online only (OneDrive, iCloud or Dropbox) or was moved after it was picked; make it available offline (or copy it to your desktop) and upload it again."
@@ -6258,7 +6319,7 @@ function fcRender(){
         + li("ok", what) + li("ok", "The XML covers the video and matches the golden edit, so the edit can still be rebuilt from what was submitted. (It was most likely exported with only the audio tracks switched on.)") + "</ul></div>"
       : '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge pre_edited">No video</span></div><ul class="fcfacts">'
         + li("bad", what) + li("bad", "It was most likely exported with only the audio tracks switched on. An EDL of the video track (V1) is needed.") + "</ul></div>"; }
-  if (R.proj) h += fcProjCard(R.proj, li);
+  if (R.proj) h += fcProjCard(R.proj, li, R.files || []);
   if (R.warn.length || R.claude) h += '<p class="fcnote">' + [R.warn.length ? "Note: " + esc(R.warn.join("; ")) + "." : "", R.claude ? esc(R.claude.model + " looked at the doubtful shots · ≈ $" + (R.claude.cost_usd || 0).toFixed(3)) : "", "Checked " + new Date(R.at).toLocaleString() + "."].filter(Boolean).join(" ") + "</p>";
   out.innerHTML = h;
 }
@@ -6363,8 +6424,12 @@ async function fcBundle(){
     try { const t = await tsXmlText(task, ac.signal); if (t) out.push({ name: "files/edit." + (/<fcpxml/i.test(t) ? "fcpxml" : "xml"), data: enc.encode(t) }); } catch (_) {}
     /* the project's small files only (the project file, captions, notes, EDL / XML), also from inside a zip: never its videos or music */
     try { const src = task.projUpload ? { files: task.projUpload.files } : sc(task.n, "proj").trim() ? { mega: sc(task.n, "proj").trim() } : null;
-      for (const en of src ? await pjEntries(src, ac.signal) : []){ if (!/\.(drp|drt|prproj|fcpxml|xml|edl|srt|vtt|txt|md)$/i.test(en.name) || en.size > 25e6) continue;
-        try { out.push({ name: "files/project/" + en.path.replace(/^\/+/, ""), data: new Uint8Array(await en.get()) }); } catch (_) {} } } catch (_) {}
+      /* at most about 60 MB of project files in all (smallest first), so the bundle always stays far under the 400 MB attachment limit */
+      let pj = 0; const skipped = [];
+      for (const en of (src ? await pjEntries(src, ac.signal) : []).sort((a, b) => a.size - b.size)){ if (!/\.(drp|drt|prproj|fcpxml|xml|edl|srt|vtt|txt|md)$/i.test(en.name)) continue;
+        if (en.size > 25e6 || pj + en.size > 60e6){ skipped.push(en.path + " (" + (en.size / 1e6).toFixed(1) + " MB)"); continue; }
+        try { out.push({ name: "files/project/" + en.path.replace(/^\/+/, ""), data: new Uint8Array(await en.get()) }); pj += en.size; } catch (_) {} }
+      if (skipped.length) out.push({ name: "files/project/LEFT_OUT.txt", data: enc.encode("Left out to keep the bundle small (send these separately if they're needed):\n" + skipped.join("\n") + "\n") }); } catch (_) {}
     /* frames of each flagged moment: golden edit | the source frame the file names */
     const vids = task.vids || {}, gold = vids.gold, clips = vids.clips || []; let k = 0;
     for (const f of R.files) for (const x of f.issues){ k++; say("Grabbing frames for flag " + k + "…");
@@ -6390,7 +6455,7 @@ async function fcBundle(){
       if ((R.gdur || 0) <= 120 && used() < CAP * 0.6){ say("Recording a small copy of the golden edit (" + fmt(R.gdur) + ")… (keep this tab open)");
         const g = await fcExcerpt(gold.url, 0, R.gdur, 1, 0.9e6); if (g && used() + g.length <= CAP) out.push({ name: "excerpts/golden_edit_small.webm", data: g }); } }
     const z = zipStore(out), a = document.createElement("a"); a.href = URL.createObjectURL(z); a.download = "report-bundle-" + id + ".zip"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    say("Saved (" + (z.size / 1e6).toFixed(1) + " MB).");
+    say("Saved (" + (z.size / 1e6).toFixed(1) + " MB" + (z.size > 380e6 ? ", which is over the 400 MB attachment limit: send it in pieces or leave out the excerpts folder" : ", under the 400 MB attachment limit") + ").");
   } catch (e) { say("Couldn't make the bundle: " + (e.message || e)); }
   finally { poolRelease(); }
 }
