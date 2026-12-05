@@ -97,6 +97,7 @@ REVISION MODE (this request): you are EDITING the PREVIOUS PROMPTS, not writing 
 const LIMIT = (lo, hi) => `
 
 WORD LIMIT (this request): new_prompt and merged_prompt must each be ${lo ? `between ${lo} and ${hi}` : `${hi} or fewer`} words (every word counts; "$3", "40-50s" and "MINISO" are one word each). This limit OVERRIDES the rules above that ask for every caption word for word, every punch-in, every spoken line, the opening paragraph, reasons and context: there is no room for them.
+- Use the room: aim for the top of the range (close to ${hi} words). A prompt well under it leaves out detail that would help, so fill it with the next most useful true details from the list below.
 - Write one or two compact sentences in the creator's voice (first person, casual, but no filler, greetings or explanations).
 - Keep, in this order of priority: the orientation and the length range; what the video is (the subject or product, with its name if readable on screen); the main editing techniques the edit really uses, generalized into short phrases ("jump cuts", "punch-ins", "a slow push-in", "a sped-up time-lapse", "slow motion", "a transition", "keep our talking", "background music", "voiceover"); the on-screen text summarized by its style ("white outlined captions", "playful text") rather than quoted, unless one short key caption fits; and, if room is left, the ending or the takeaway.
 - Drop shot-by-shot order, exact caption wording, and the anchoring of each edit to a line. Group repeated techniques into one phrase.
@@ -182,7 +183,8 @@ export default async function handler(req, res) {
   const multi = typeof body.multi === "string" ? body.multi.trim().slice(0, MAX_PROMPT_CHARS) : "";
   const feedback = (Array.isArray(body.feedback) ? body.feedback : []).filter(f => typeof f === "string" && f.trim()).slice(-20).map(f => f.trim().slice(0, 2000));
   const revise = body.mode === "revise";
-  const words = body.words === "25" ? [0, 25] : body.words === "50" ? [25, 50] : null;
+  /* [fewest to aim for, most allowed]: a short prompt uses nearly all of its words */
+  const words = body.words === "25" ? [21, 25] : body.words === "50" ? [42, 50] : null;
   const pj = body.project && typeof body.project === "object" ? body.project : null;
   const ck = body.checked && typeof body.checked === "object" ? body.checked : null, styles = Array.isArray(body.textStyles) ? body.textStyles.slice(0, 40) : [];
   const ckTxt = !ck ? "(none)" : [`from the ${cl(ck.from)} check:`,
@@ -304,6 +306,20 @@ export default async function handler(req, res) {
         const d2 = await r2.json().catch(() => null); const out = d2 && (d2.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim();
         if (r2.ok && out && countWords(out) < countWords(t0)){ report[k] = out.replace(/^["']|["']$/g, "");
           const u2 = d2.usage || {}; meta.input_tokens += u2.input_tokens || 0; meta.output_tokens += u2.output_tokens || 0; meta.cost_usd += ((u2.input_tokens || 0) * PRICE_IN + (u2.output_tokens || 0) * PRICE_OUT) / 1e6; }
+      } catch (_) {}
+    }
+    /* well under the range: one quick, text-only pass adds the next most useful details, taken only from the checklist the
+       prompt was written from (nothing new is invented) */
+    for (const k of ["new_prompt", "merged_prompt"]){
+      const t0 = report[k]; if (!t0 || countWords(t0) >= words[0] - 1) continue;
+      try {
+        const reqs = (Array.isArray(report.requirements) ? report.requirements : []).slice(0, 60).map(x => "- " + String(x).slice(0, 300)).join("\n");
+        const r4 = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+          body: JSON.stringify({ model: MODEL, max_tokens: 1200, output_config: { effort: "low" }, system: "You lengthen a short video-editing prompt to a word range by adding the most useful details from a checklist of verified facts about the video. Keep the creator's first-person voice and everything already in the prompt. Add nothing that isn't in the checklist, and no timestamps or clip numbers. Reply with the prompt only.",
+            messages: [{ role: "user", content: `Lengthen to between ${words[0]} and ${words[1]} words (aim for about ${words[1] - 2}).\n\nChecklist:\n${reqs || "(none)"}\n\nPrompt:\n${t0}` }] }) });
+        const d4 = await r4.json().catch(() => null); const out = d4 && (d4.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim().replace(/^["']|["']$/g, "");
+        if (r4.ok && out && countWords(out) > countWords(t0) && countWords(out) <= words[1]) report[k] = out;
+        const u4 = (d4 && d4.usage) || {}; meta.input_tokens += u4.input_tokens || 0; meta.output_tokens += u4.output_tokens || 0; meta.cost_usd += ((u4.input_tokens || 0) * PRICE_IN + (u4.output_tokens || 0) * PRICE_OUT) / 1e6;
       } catch (_) {}
     }
     meta.words = { limit: words, new_prompt: countWords(report.new_prompt), merged_prompt: countWords(report.merged_prompt) };
