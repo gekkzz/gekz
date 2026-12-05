@@ -2597,10 +2597,11 @@ const tsJpeg = (cv, q) => new Promise(ok => cv.toBlob(b => ok(b), "image/jpeg", 
 
 /* frames: 2 a second (fewer for long edits), skipping ones that look the same as the last kept frame */
 async function tsFrames(url, sig, prog){
-  const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.playsInline = true; v.src = url;
+  /* reads through the checker's sturdier shared reader: it waits for each frame to be painted and re-reads blank ones,
+     so a busy or background tab doesn't hand back empty pictures */
+  const release = fcPoolHold();
   try {
-    await tsWait(v, "loadedmetadata", 90000, sig);
-    const dur = v.duration, W = v.videoWidth, H = v.videoHeight;
+    const inf = await fcInfo(url, sig), dur = inf.dur, W = inf.w, H = inf.h;
     if (!(dur > 0) || !W) throw new Error("The golden edit couldn't be read in this browser.");
     const fps = dur <= 60 ? 2 : Math.max(0.5, 120 / dur), n = Math.max(1, Math.min(360, Math.floor(dur * fps)));
     const sc = 560 / Math.max(W, H), fw = Math.round(W * sc), fh = Math.round(H * sc);
@@ -2610,20 +2611,17 @@ async function tsFrames(url, sig, prog){
     for (let i = 0; i < n; i++){
       tsCheck(sig);
       const t = Math.min(dur - 0.05, (i + 0.5) / fps);
-      v.currentTime = t; await tsWait(v, "seeked", 60000, sig);
-      tc.drawImage(v, 0, 0, tiny.width, tiny.height);
+      const cv = (await fcGrab(url, [t], fw, fh, sig, null, { fast: true }))[0];
+      tc.drawImage(cv, 0, 0, tiny.width, tiny.height);
       const px = tc.getImageData(0, 0, tiny.width, tiny.height).data;
       let diff = 255; if (prev){ diff = 0; for (let j = 0; j < px.length; j += 4) diff += Math.abs(px[j] - prev[j]) + Math.abs(px[j + 1] - prev[j + 1]) + Math.abs(px[j + 2] - prev[j + 2]); diff /= px.length * 0.75; }
-      if (diff > 2.5 || t - lastT >= 3 || i === n - 1){
-        const cv = document.createElement("canvas"); cv.width = fw; cv.height = fh; cv.getContext("2d").drawImage(v, 0, 0, fw, fh);
-        out.push({ t, cv }); prev = px; lastT = t;
-      }
+      if (diff > 2.5 || t - lastT >= 3 || i === n - 1){ out.push({ t, cv }); prev = px; lastT = t; }
       prog("Reading the golden edit's frames… " + (i + 1) + " of " + n);
     }
     let frames = out;
     if (frames.length > 150){ const k = frames.length / 150; frames = Array.from({ length: 150 }, (_, i) => out[Math.floor(i * k)]); }
     return { dur, W, H, frames };
-  } finally { v.removeAttribute("src"); v.load(); }
+  } finally { release(); }
 }
 /* tile 6 frames per sheet (3x2 for tall video, 2x3 for wide), each labelled with its time */
 function tsSheets(fr, scale){
@@ -2862,28 +2860,23 @@ function tsPairZoom(ca, cb){
 /* frames of the source clips at the moments the source map says a golden-edit time comes from, cropped to the edit's
    shape: used to tell a zoom added in the edit from camera movement already in the footage */
 function tsSrcFrames(map, clips, sig){
-  const vids = {};
+  const release = fcPoolHold();
   const get = async (t, W, H) => {
     const row = (map || []).find(m => m.ok && !m.still && t >= m.g0 && t < m.g1);   /* punched-in shots too: their fixed magnification cancels out */ if (!row || !clips[row.ci]) return null;
     const st = row.s0 + (t - row.g0) * (row.s1 - row.s0) / Math.max(1e-6, row.g1 - row.g0);
-    let v = vids[row.ci];
-    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = clips[row.ci].url; await tsWait(v, "loadedmetadata", 60000, sig); vids[row.ci] = v; }
-    v.currentTime = Math.max(0, Math.min(v.duration - 0.05, st)); await tsWait(v, "seeked", 30000, sig);
-    const c = document.createElement("canvas"); c.width = W; c.height = H;
-    const ar = W / H, vw = v.videoWidth, vh = v.videoHeight; let sw = vw, sh = vw / ar; if (sh > vh){ sh = vh; sw = vh * ar; }
-    c.getContext("2d").drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H); return c;
+    return (await fcGrab(clips[row.ci].url, [Math.max(0, st)], W, H, sig))[0];   /* centre-cropped to the edit's shape */
   };
-  get.close = () => Object.values(vids).forEach(v => { v.removeAttribute("src"); v.load(); });
+  get.close = release;
   return get;
 }
 async function tsShotZooms(url, cuts, dur, sig, prog, srcAt){
   const bounds = [0, ...cuts.map(c => c.t), dur], shots = [];
   for (let i = 0; i < bounds.length - 1; i++) if (bounds[i + 1] - bounds[i] >= 0.9) shots.push([bounds[i], bounds[i + 1]]);
-  const out = [], v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url;
+  const out = [], release = fcPoolHold();
   try {
-    await tsWait(v, "loadedmetadata", 60000, sig);
-    const sc = 400 / Math.max(v.videoWidth, v.videoHeight), w = Math.round(v.videoWidth * sc), h = Math.round(v.videoHeight * sc);
-    const grab = async t => { v.currentTime = Math.min(v.duration - 0.05, Math.max(0, t)); await tsWait(v, "seeked", 30000, sig); const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(v, 0, 0, w, h); return c; };
+    const inf = await fcInfo(url, sig);
+    const sc = 400 / Math.max(inf.w, inf.h), w = Math.round(inf.w * sc), h = Math.round(inf.h * sc);
+    const grab = async t => (await fcGrab(url, [Math.max(0, t)], w, h, sig))[0];
     for (let i = 0; i < shots.length; i++){
       tsCheck(sig); prog("Measuring slow zooms… " + (i + 1) + " of " + shots.length);
       const [a, b] = shots[i], fa = await grab(a + 0.12), fm = await grab((a + b) / 2), fb = await grab(b - 0.12);
@@ -2910,7 +2903,7 @@ async function tsShotZooms(url, cuts, dur, sig, prog, srcAt){
       if (!(steady && real(all) && real(h1) && real(h2) && adds && (all.s >= 1.1 || all.s <= 0.91) && all.e < 0.6 * all.same)) continue;
       out.push({ t0: +a.toFixed(2), t1: +b.toFixed(2), scale: +all.s.toFixed(2), kind: all.s > 1 ? "push_in" : "pull_out" });
     }
-  } finally { v.removeAttribute("src"); v.load(); }
+  } finally { release(); }
   return out;
 }
 async function tsShots(blob, sig, prog){
@@ -3022,10 +3015,16 @@ function tsParseFCPXML(doc, gdur){
     f.breaks = pts.map(p => p[0]); return f;
   };
   const scaleOf = el => {
-    const at = kids(el).find(c => c.tagName === "adjust-transform"); if (!at) return { s0: 100, s1: 100, kf: null, flipH: false, flipV: false, rot: 0, pos: null };
+    /* 0% opacity (adjust-blend amount 0): on the timeline but not seen. A trim crop (adjust-crop mode trim): the edges are
+       cut away and show what's underneath, usually black. FCP's units for it are kept as given ("fcp") */
+    const ab = kids(el).find(c => c.tagName === "adjust-blend"), op = ab && ab.getAttribute("amount") != null && !ab.querySelector("keyframe") ? +ab.getAttribute("amount") : null;
+    const ac = kids(el).find(c => c.tagName === "adjust-crop"), tr = ac && (ac.getAttribute("mode") || "trim") === "trim" ? ac.querySelector("trim-rect") : null;
+    const crop = tr ? (() => { const g = k => Math.max(0, +(tr.getAttribute(k) || 0) || 0), c = { l: g("left"), r: g("right"), t: g("top"), b: g("bottom"), u: "fcp" }; return c.l + c.r + c.t + c.b > 0.5 ? c : null; })() : null;
+    const extra = { opacity: isFinite(op) && op != null ? op : null, crop };
+    const at = kids(el).find(c => c.tagName === "adjust-transform"); if (!at) return { s0: 100, s1: 100, kf: null, flipH: false, flipV: false, rot: 0, pos: null, ...extra };
     const xy = String(at.getAttribute("scale") || "1 1").split(/\s+/).map(Number), ps = String(at.getAttribute("position") || "0 0").split(/\s+/).map(Number);
     const look = { flipH: xy[0] < 0, flipV: (xy[1] != null ? xy[1] : xy[0]) < 0, rot: +(at.getAttribute("rotation") || 0) || 0,
-                   pos: Math.abs(ps[0] || 0) > 2 || Math.abs(ps[1] || 0) > 2 ? { x: ps[0] / 100, y: ps[1] / 100 } : null };
+                   pos: Math.abs(ps[0] || 0) > 2 || Math.abs(ps[1] || 0) > 2 ? { x: ps[0] / 100, y: ps[1] / 100 } : null, ...extra };
     const pv = v => { const n = parseFloat(String(v || "1").split(/\s+/)[0]); return isFinite(n) ? n * 100 : 100; };
     const prm = [...at.querySelectorAll("param")].find(p => /^scale$/i.test(p.getAttribute("name") || ""));
     const kfs = prm ? [...prm.querySelectorAll("keyframe")].map(k => ({ t: T(k.getAttribute("time")), v: pv(k.getAttribute("value")) })).filter(k => k.t != null).sort((a, b) => a.t - b.t) : [];
@@ -3042,7 +3041,7 @@ function tsParseFCPXML(doc, gdur){
     if (tag === "video" && effects[el.getAttribute("ref")] && dur > 0 && el.getAttribute("enabled") !== "0"){
       const gname = effects[el.getAttribute("ref")], sc = scaleOf(el), span = cl(r0, r0 + dur);
       if (span) items.push({ kind: /text|title|caption|lower third/i.test(gname) ? "title" : /solid|colou?r|black|background|matte|custom/i.test(gname) ? "matte" : "graphic",
-        track: lane, r0: span[0], r1: span[1], clip: gname, black: /black/i.test(gname), sc0: sc.s0, sc1: sc.s1, kfT: null, flipH: sc.flipH, flipV: sc.flipV, rot: sc.rot, pos: sc.pos });
+        track: lane, r0: span[0], r1: span[1], clip: gname, black: /black/i.test(gname), sc0: sc.s0, sc1: sc.s1, kfT: null, flipH: sc.flipH, flipV: sc.flipV, rot: sc.rot, pos: sc.pos, opacity: sc.opacity, crop: sc.crop });
     }
     /* a compound clip: its own storyline, shifted to where it sits and trimmed to its length */
     if (tag === "ref-clip" && medias[el.getAttribute("ref")] && dur > 0 && depth < 4 && el.getAttribute("enabled") !== "0"){
@@ -3057,7 +3056,7 @@ function tsParseFCPXML(doc, gdur){
     if (tag === "clip"){ vEl = kids(el).find(c => c.tagName === "video" || c.tagName === "asset-clip"); ref = vEl && vEl.getAttribute("ref"); }
     const A = ref && assets[ref];
     if (A && A.still && (tag === "asset-clip" || tag === "video" || tag === "clip") && dur > 0 && el.getAttribute("enabled") !== "0"){
-      const sc = scaleOf(el), span = cl(r0, r0 + dur); if (span) items.push({ kind: "still", track: lane, r0: span[0], r1: span[1], clip: A.name, sc0: sc.s0, sc1: sc.s1, kfT: null, flipH: sc.flipH, flipV: sc.flipV, rot: sc.rot, pos: sc.pos });
+      const sc = scaleOf(el), span = cl(r0, r0 + dur); if (span) items.push({ kind: "still", track: lane, r0: span[0], r1: span[1], clip: A.name, sc0: sc.s0, sc1: sc.s1, kfT: null, flipH: sc.flipH, flipV: sc.flipV, rot: sc.rot, pos: sc.pos, opacity: sc.opacity, crop: sc.crop });
     }
     if (A && A.video && (tag === "clip" || tag === "asset-clip" || tag === "video") && dur > 0 && el.getAttribute("enabled") !== "0"){
       const m = mapper(el), vS = vEl ? (T(vEl.getAttribute("start")) || 0) - (T(vEl.getAttribute("offset")) || 0) : 0;
@@ -3067,7 +3066,7 @@ function tsParseFCPXML(doc, gdur){
         const cuts = [L0, ...(m.breaks || []).filter(b => b > L0 + 1e-3 && b < L1 - 1e-3), L1], ramp = cuts.length > 2 ? Math.random().toString(36).slice(2, 8) : null;
         for (let q = 0; q < cuts.length - 1; q++){ const a = cuts[q], b = cuts[q + 1], s0 = media(a), s1 = media(b), sp = (s1 - s0) / (b - a), ra = r0 + (a - S), rb = r0 + (b - S);
           items.push({ kind: "footage", track: lane, r0: ra, r1: rb, s0: sp < 0 ? s1 : s0, s1: sp < 0 ? s0 : s1, speed: Math.abs(sp), reversed: sp < -0.01, clip: A.name, sc0: sc.s0, sc1: sc.s1,
-                       kfT: sc.kf ? [sc.kf[0] - a, sc.kf[1] - a] : null, flipH: sc.flipH, flipV: sc.flipV, rot: sc.rot, pos: sc.pos, ramp }); } }
+                       kfT: sc.kf ? [sc.kf[0] - a, sc.kf[1] - a] : null, flipH: sc.flipH, flipV: sc.flipV, rot: sc.rot, pos: sc.pos, opacity: sc.opacity, crop: sc.crop, ramp }); } }
     }
     /* things connected to this element (B-roll above it, titles, audio) are placed in its local time */
     kids(el).forEach(c => { if (!c.hasAttribute("offset") || c.tagName === "video" && c === vEl || c.tagName === "timeMap") return;
@@ -3078,7 +3077,7 @@ function tsParseFCPXML(doc, gdur){
   return { items, titles, fps, audio, transitions, size: fsize[seq.getAttribute("format")] || null };
 }
 function tsParseXML(text, hidden, gdur){
-  const doc = new DOMParser().parseFromString(String(text || ""), "application/xml");
+  const doc = new DOMParser().parseFromString(String(text || "").replace(/^\uFEFF/, ""), "application/xml");
   if (doc.querySelector("parsererror")) return { events: [], zooms: [], fps: 30, error: "not readable XML" };
   if (doc.documentElement && doc.documentElement.tagName === "fcpxml") return tsFlattenEdits(tsParseFCPXML(doc, gdur), "fcpxml", hidden);
   /* several timelines in one XML: the one whose length is closest to the golden edit's (nested sequences inside clips aren't candidates) */
@@ -3152,6 +3151,10 @@ function tsParseXML(text, hidden, gdur){
         const rot = numParam(c, "basic motion|motion", "rotation") || 0, cen = centerOf(c);
         const look = { sc0, sc1, rot, pos: cen && (Math.abs(cen.x) > 0.02 || Math.abs(cen.y) > 0.02) ? cen : null,
                        flipH: hasFx(c, /horizontal flip/i), flipV: hasFx(c, /vertical flip/i), kfT: kf ? [kf[0].when / fps, kf[kf.length - 1].when / fps] : null };
+        /* opacity (0-100; with keyframes, its highest value) and the Crop filter (percent of each side) */
+        const opP = hasFx(c, /opacity/i) ? param(c, "^opacity$|opacity", "opacity") : null; if (opP){ const v = opP.kfs.length ? Math.max(...opP.kfs.map(k => k.value)) : opP.value; if (isFinite(v)) look.opacity = v / 100; }
+        if (hasFx(c, /^crop|\bcrop\b/i)){ const g = k => Math.max(0, Math.min(100, numParam(c, "crop", k) || 0)) / 100, cr = { l: g("left"), r: g("right"), t: g("top"), b: g("bottom"), u: "pct" };
+          if (cr.l + cr.r + cr.t + cr.b > 0.005) look.crop = cr; }
         /* a nested sequence: its own tracks, shifted to where this item sits */
         let nest = kid(c, "sequence");
         if (nest && !kid(nest, "media") && nest.getAttribute("id")) nest = doc.querySelector('sequence[id="' + nest.getAttribute("id") + '"] > media') ? doc.querySelector('sequence[id="' + nest.getAttribute("id") + '"]') : nest;
@@ -3210,7 +3213,9 @@ function tsParseXML(text, hidden, gdur){
 /* both XML formats: at any moment the highest footage track is what's on screen; scale keyframes become slow zooms */
 function tsFlattenEdits(P, kind, hidden){
   if (P.error) return { events: [], zooms: [], fps: P.fps || 30, error: P.error };
-  const fps = P.fps, hid = [];
+  const fps = P.fps, hid = [], inv = [];
+  /* set to 0% opacity: on the timeline but not seen, so only its sound counts (like a switched-off track) */
+  P.items = P.items.filter(x => { if (x.opacity != null && x.opacity <= 0.01){ inv.push(x); return false; } return true; });
   /* clips the project shows on a switched-off video track: heard (a voiceover, say) but not seen. Exports don't record that the track is off. */
   const all = P.items.map(x => ({ kind: "footage", ...x })).filter(x => x.kind === "footage" || !/adjustment|transparent/i.test(x.clip || ""))   /* adjustment layers change the look, they aren't pictures */
     .filter(x => { const h = (x.track || 0) > 0 && x.kind === "footage" && (hidden || []).some(q => tsNormName(q.name) === tsNormName(x.clip) && x.r0 >= q.r0 - 0.06 && x.r1 <= q.r1 + 0.06); if (h) hid.push(x); return !h; });
@@ -3232,7 +3237,7 @@ function tsFlattenEdits(P, kind, hidden){
     if (last && last.src === top && Math.abs(last.r1 - a) < 1e-6){ last.r1 = b; addU(last); continue; }
     const ne = { src: top, r0: a, r1: b, unders: [] }; addU(ne); events.push(ne);
   }
-  const look = x => ({ flipH: !!x.flipH, flipV: !!x.flipV, rot: x.rot || 0, pos: x.pos || null });
+  const look = x => ({ flipH: !!x.flipH, flipV: !!x.flipV, rot: x.rot || 0, pos: x.pos || null, crop: x.crop || null });
   const mk = (x, r0, r1) => mk1({ src: x, r0, r1 });
   const out = events.map(e => { const o = mk1(e), uL = e.unders.reduce((s, u) => s + u.r1 - u.r0, 0);
     if (e.unders.length && uL >= e.r1 - e.r0 - 1e-3) o.unders = e.unders.map(u => mk(u.src, u.r0, u.r1)); return o; });
@@ -3263,7 +3268,7 @@ function tsFlattenEdits(P, kind, hidden){
   /* which shots each transition joins */
   const trans = (P.transitions || []).map(t => { const mid = (t.r0 + t.r1) / 2, a = out.filter(e => e.r0 < mid - 1e-6).pop(), b = out.find(e => e.r0 >= mid - 1e-6 - (t.r1 - t.r0) / 2 && e.r0 > (a ? a.r0 : -1));
     return { ...t, from: a ? a.clip : "black", to: b ? b.clip : "black" }; });
-  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans, overlays: ovOut, size: P.size || null, audioAll: P.audioAll || null, hidden: hid.map(x => ({ clip: x.clip, r0: x.r0, r1: x.r1 })) };
+  return { events: out, zooms, fps, title: P.title || "", titles: P.titles || [], audio: P.audio || [], kind, transitions: trans, overlays: ovOut, size: P.size || null, audioAll: P.audioAll || null, hidden: hid.map(x => ({ clip: x.clip, r0: x.r0, r1: x.r1 })), invisible: inv.filter(x => x.r1 - x.r0 >= 0.1).map(x => ({ clip: x.clip, r0: x.r0, r1: x.r1, kind: x.kind })) };
 }
 /* EDL / XML files often arrive zipped. A small zip reader using the browser's built-in deflate decoder (no library):
    returns the text files inside, skipping folders and macOS "__MACOSX" extras. */
@@ -3339,9 +3344,11 @@ async function pjZipRead(R, en){
   throw new Error("unsupported zip compression");
 }
 /* every file in the project, as { path, name, size, get() } */
-async function pjEntries(src, sig){
-  const out = [];
-  const addZip = async (R, base) => { for (const en of await pjZipList(R)) out.push({ path: base + en.path, name: en.name, size: en.size, get: () => pjZipRead(R, en) }); };
+async function pjEntries(src, sig, warns){
+  const out = []; warns = warns || [];
+  /* each file on its own: one broken zip only costs a warning, not the whole folder */
+  const addZip = async (R, base) => { try { for (const en of await pjZipList(R)) out.push({ path: base + en.path, name: en.name, size: en.size, get: () => pjZipRead(R, en) }); }
+    catch (e) { if (e.name === "AbortError") throw e; warns.push(base.replace(/\/$/, "") + ".zip couldn't be opened (" + pjErrText(e) + ")"); } };
   if (src.files){
     for (const f of src.files){ const path = f.path || f.file.webkitRelativePath || f.file.name;
       if (/\.zip$/i.test(f.file.name)) await addZip(pjBlobReader(f.file), path.replace(/\.zip$/i, "") + "/");
@@ -3357,30 +3364,37 @@ async function pjEntries(src, sig){
     src.label = node.name;
   }
   /* a small zip inside the folder (an EDL.zip, say) is opened too */
-  for (const e of out.filter(x => /\.zip$/i.test(x.name) && x.size < 3e7)){ out.splice(out.indexOf(e), 1); try { await addZip(pjBlobReader(new Blob([await e.get()])), e.path.replace(/\.zip$/i, "") + "/"); } catch (_) {} }
+  for (const e of out.filter(x => /\.zip$/i.test(x.name) && x.size < 3e7)){ out.splice(out.indexOf(e), 1); try { await addZip(pjBlobReader(new Blob([await e.get()])), e.path.replace(/\.zip$/i, "") + "/"); } catch (err) { if (err.name === "AbortError") throw err; warns.push(e.name + " couldn't be opened (" + pjErrText(err) + ")"); } }
   return out;
 }
 /* when there are several versions of a file, the likeliest final one: "final" in the name, then the highest number, then the newest path */
 const pjPick = list => list.slice().sort((a, b) => { const s = x => (/final/i.test(x.name) ? 1e6 : 0) + (+((x.name.match(/(\d+)(?=\D*$)/) || [0, 0])[1]) || 0); return s(b) - s(a) || b.path.localeCompare(a.path); })[0];
+/* a read error in plain words: a file stored online only (OneDrive, iCloud, Dropbox) or moved after it was picked */
+function pjErrText(e){ const m = (e && (e.message || e.name)) || String(e);
+  return /NotReadable|NotFound|could not be read|permission|requested file/i.test(m + " " + (e && e.name)) ? "the browser lost access to it: it's probably stored online only (OneDrive, iCloud or Dropbox) or was moved after it was picked. Make it available offline, or copy it to your desktop, and upload it again" : m; }
 async function pjRead(src, sig){
-  const all = await pjEntries(src, sig), P = { label: src.label || src.name || "project", count: all.length, videos: [], notes: [], project: [], music: [], srts: [], other: 0 };
+  const warns = [], all = await pjEntries(src, sig, warns), P = { label: src.label || src.name || "project", count: all.length, videos: [], notes: [], project: [], music: [], srts: [], other: 0, warns };
+  const bad = (e, err) => { if (err && err.name === "AbortError") throw err; warns.push(e.name + " couldn't be read (" + pjErrText(err) + "); the rest was used"); };
   for (const e of all){
     if (PJ_VIDEO.test(e.name)){ P.videos.push(e.name); continue; }
     if (/\.srt$/i.test(e.name) && e.size < 2e6){ P.srts.push(e); continue; }
     if (PJ_AUDIO.test(e.name) && e.size < 4e8){ P.music.push(e); continue; }
     if (/\.(drp|prproj|fcpbundle|drt|aep|veg)$/i.test(e.name) || /\.fcpbundle\//i.test(e.path)){ if (!P.project.includes(e.name)) P.project.push(e.name);
-      if (/\.drp$/i.test(e.name) && e.size < 2e8 && !P.resolve){ try { P.resolve = await pjResolve(await e.get()); } catch (_) {} }
-      if (/\.prproj$/i.test(e.name) && e.size < 2e8 && !P.premiere){ try { P.premiere = await pjPremiere(await e.get()); P.premiere.name = e.name; } catch (err) { P.premiereErr = err.message || String(err); } }
+      if (/\.drp$/i.test(e.name) && e.size < 2e8 && !P.resolve){ try { P.resolve = await pjResolve(await e.get()); } catch (err) { bad(e, err); } }
+      if (/\.prproj$/i.test(e.name) && e.size < 2e8 && !P.premiere){ try { P.premiere = await pjPremiere(await e.get()); P.premiere.name = e.name; } catch (err) { P.premiereErr = err.message || String(err); bad(e, err); } }
       continue; }
     if (/\.edl$/i.test(e.name) && e.size < 5e6){ (P.edls = P.edls || []).push(e); continue; }
     if (/\.(xml|fcpxml)$/i.test(e.name) && e.size < 5e7){ (P.xmls = P.xmls || []).push(e); continue; }
-    if (/\.(txt|md)$/i.test(e.name) && e.size < 6e4){ try { P.notes.push({ name: e.name, text: new TextDecoder().decode(await e.get()).trim().slice(0, 1500) }); } catch (_) {} continue; }
+    if (/\.(txt|md)$/i.test(e.name) && e.size < 6e4){ try { P.notes.push({ name: e.name, text: new TextDecoder().decode(await e.get()).trim().slice(0, 1500) }); } catch (err) { bad(e, err); } continue; }
     P.other++;
   }
   const txt = async e => new TextDecoder().decode(await e.get());
-  if (P.edls){ const e = pjPick(P.edls); try { const t = await txt(e); if (tsParseEDL(t, 30).events.length) P.edl = { name: e.name, text: t }; } catch (_) {} }
-  if (P.xmls){ for (const e of [pjPick(P.xmls)].concat(P.xmls)){ try { const t = await txt(e); if (tsParseXML(t).events.length){ P.xml = { name: e.name, text: t }; break; } } catch (_) {} } }
-  if (P.srts.length){ const e = pjPick(P.srts); try { P.srt = { name: e.name, cues: pjSrt(await txt(e)) }; } catch (_) {} }
+  /* the likeliest version first; if it can't be read, the next one */
+  const tried = new Set(), first = async (list, ok) => { for (const e of [pjPick(list)].concat(list)){ if (tried.has(e)) continue; tried.add(e);
+    try { const t = await txt(e); if (ok(t, e)) return; } catch (err) { bad(e, err); } } };
+  if (P.edls) await first(P.edls, (t, e) => tsParseEDL(t, 30).events.length ? (P.edl = { name: e.name, text: t }) : null);
+  if (P.xmls) await first(P.xmls, (t, e) => tsParseXML(t).events.length ? (P.xml = { name: e.name, text: t }) : null);
+  if (P.srts.length) await first(P.srts, (t, e) => { const c = pjSrt(t); return c.length ? (P.srt = { name: e.name, cues: c }) : null; });
   P.srtNames = P.srts.map(e => e.name); delete P.srts; P.edlNames = (P.edls || []).map(e => e.name); P.xmlNames = (P.xmls || []).map(e => e.name); delete P.edls; delete P.xmls;
   return P;
 }
@@ -3444,10 +3458,13 @@ async function pjResolve(buf){
     doc.querySelectorAll("*").forEach(el => { const kids = [...el.children], get = n => { const k = kids.find(c => c.tagName === n); return k ? k.textContent.trim() : ""; };
       const name = get("Name"), st = get("Start"), du = get("Duration"); if (!name || !st || !du || !kids.some(c => c.tagName === "MediaFilePath")) return;
       const tr = trackOf(el), off = !!tr && own(tr, "Type") === "0" && (+own(tr, "Flags") & 2) === 2;
+      /* a single clip switched off (Disable Clip): most likely the same bit in the clip's own Flags. Not certain, so it's
+         only a hint, used when the golden edit's frames agree (the clip isn't seen there while what's under it is) */
+      const offClip = !!tr && own(tr, "Type") === "0" && (+get("Flags") & 2) === 2;
       /* Dynamic Zoom shows up as its own block in the effect data (08 76 38 04), readable even in the compressed form */
       const efx = get("EffectFiltersBA");
       const tf = /28b52ffd/i.test(efx) ? rvFx(efx) : null;
-      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(efx), dz: /08763804/i.test(efx) || !!(tf && tf.dz), off, tf }); });
+      items.push({ name, start: +st, dur: +du, fx: /28b52ffd/i.test(efx), dz: /08763804/i.test(efx) || !!(tf && tf.dz), off, offClip, tf }); });
   }
   if (!items.length) return null;
   const s0 = Math.min(...items.map(i => i.start)), fps = [24, 25, 30, 50, 60, 23.976, 29.97].find(f => Math.abs(s0 / 3600 - f) < 0.01);   /* timelines usually start at 1:00:00:00 */
@@ -3478,7 +3495,8 @@ function rvFx(hex){
     return res;
   } catch (_) { return null; }
 }
-function pjRvBuild(items, s0, fps){ const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, dz: i.dz, off: i.off, tf: i.tf || null })); return { fps, items: all, hidden: all.filter(i => i.off) }; }
+function pjRvBuild(items, s0, fps){ const all = items.map(i => ({ name: i.name, r0: (i.start - s0) / fps, r1: (i.start - s0 + i.dur) / fps, fx: i.fx, dz: i.dz, off: i.off, offClip: !!i.offClip && !i.off, tf: i.tf || null }));
+  return { fps, items: all, hidden: all.filter(i => i.off), disabled: all.filter(i => i.offClip) }; }
 /* the Resolve project with its times in seconds; a timeline starting at 0 gets its frame rate from the golden edit's length */
 function pjRv(P, gdur){
   const RV = P && P.resolve; if (!RV || !RV.pend) return RV || null; if (!(gdur > 0)) return null;
@@ -3765,14 +3783,11 @@ function tsMatchShot(G, frames, srcs){
 }
 /* frames from the source clips for the left-out parts, so Claude can see what was cut */
 async function tsGrabFrames(url, times, sig){
-  const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; const out = [];
+  const release = fcPoolHold();
   try {
-    await tsWait(v, "loadedmetadata", 60000, sig);
-    const sc = 200 / Math.max(v.videoWidth, v.videoHeight), w = Math.round(v.videoWidth * sc), h = Math.round(v.videoHeight * sc);
-    for (const t of times){ v.currentTime = Math.min(v.duration - 0.05, Math.max(0, t)); await tsWait(v, "seeked", 30000, sig);
-      const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(v, 0, 0, w, h); out.push(c); }
-  } finally { v.removeAttribute("src"); v.load(); }
-  return out;
+    const inf = await fcInfo(url, sig), sc = 200 / Math.max(inf.w, inf.h), w = Math.round(inf.w * sc), h = Math.round(inf.h * sc);
+    return await fcGrab(url, times.map(t => Math.max(0, t)), w, h, sig);
+  } finally { release(); }
 }
 async function tsSkipSheets(items, sig){
   const rows = [];
@@ -3837,7 +3852,7 @@ async function tsSourceMap(ctx){
         const bytes = await tsBytes(c.url, sig, () => {}); tsCheck(sig);
         bytesOf[ci] = bytes.byteLength < 6e8 ? bytes : null;
         srcs[ci] = await tsFingerprint(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });   /* very large files: 5 a second */
-      } catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + (e.message || e) + ")"); }
+      } catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + pjErrText(e) + ")"); }
       pct[ci] = 1; show();
     }
   }));
@@ -4204,7 +4219,7 @@ async function pjUpload(files, label, fcStat = window.fcStat){
   fcStat("Reading the project folder…");
   try { const P = await pjGet(t, null); if (cur !== t) return;
     const bits = [P.edl ? "an EDL" : "", P.xml ? "an XML" : "", P.srt ? "captions (" + P.srt.cues.length + ")" : "", P.music.length ? P.music.length + " sound file" + (P.music.length === 1 ? "" : "s") : "", P.project.length ? "the project file" : ""].filter(Boolean);
-    fcStat("Project loaded: " + (bits.join(", ") || "nothing the check uses") + (P.videos.length ? "; " + P.videos.length + " video" + (P.videos.length === 1 ? "" : "s") + " in it skipped" : "") + (vids.length ? "; " + vids.length + " video file" + (vids.length === 1 ? "" : "s") + " left out (videos go in Upload Source Clips / Upload Golden Edit)" : "") + ". Press Check Files.");
+    fcStat("Project loaded: " + (bits.join(", ") || "nothing the check uses") + (P.videos.length ? "; " + P.videos.length + " video" + (P.videos.length === 1 ? "" : "s") + " in it skipped" : "") + (P.warns && P.warns.length ? "; " + P.warns.length + " file" + (P.warns.length === 1 ? "" : "s") + " couldn't be read (" + P.warns.map(w => w.split(" couldn't")[0]).join(", ") + ")" : "") + (vids.length ? "; " + vids.length + " video file" + (vids.length === 1 ? "" : "s") + " left out (videos go in Upload Source Clips / Upload Golden Edit)" : "") + ". Press Check Files.");
   } catch (err) { delete t.projUpload; delete t.proj; if (cur === t) fcStat("That project couldn't be read (" + (err.message || err) + ").", true); }
   tsEdlBtn();
 }
@@ -4224,8 +4239,28 @@ inp.addEventListener("change", e => { const fs = [...(e.target.files || [])].map
 $("tsEdlIn").addEventListener("change", e => tsEditUpload(e, "edl"));
 /* the look of each title, straight from a Final Cut XML (Resolve writes these too): colour, outline, weight, font and
    where it sits. The prompt can then say "white text with a black outline near the top" from the file, not a guess. */
+/* Premiere (xmeml) titles: Essential Graphics keep the words and the fonts' PostScript names (PlayfairDisplay-Bold) in a
+   coded block; the font family and weight are read from it */
+function tsPrTitleStyles(xmlText){
+  try { const doc = new DOMParser().parseFromString(String(xmlText).replace(/^\uFEFF/, ""), "text/xml"), out = [], seen = new Set(), txt = (el, t) => { const k = el && [...el.children].find(c => c.tagName === t); return k ? k.textContent.trim() : ""; };
+    const FONT = /^[A-Z][A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$|^[A-Z][A-Za-z0-9]+(?:MT|PSMT)$/;
+    const fam = f => f.replace(/(PS)?MT$/, "").split("-")[0].replace(/([a-z])([A-Z])/g, "$1 $2"), wt = f => (f.split("-")[1] || "Regular").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+    doc.querySelectorAll("clipitem, generatoritem").forEach(c => { if (/false/i.test(txt(c, "enabled"))) return;
+      const eff = [...c.querySelectorAll("effect")].find(e => /GraphicAndType/i.test(txt(e, "effectid"))); if (!eff) return;
+      const runs = []; eff.querySelectorAll("parameter > value").forEach(v => { const x = v.textContent.trim(); if (x.length < 40 || !/^[A-Za-z0-9+/=]+$/.test(x)) return;
+        try { (atob(x).match(/[\x20-\x7e]{2,}/g) || []).forEach(r => runs.push(r.trim())); } catch (_) {} });
+      const fonts = [...new Set(runs.filter(r => FONT.test(r)))]; if (!fonts.length) return;
+      const nm = txt(eff, "name").replace(/\s+/g, " ").trim(), words = runs.filter(r => !FONT.test(r) && /[A-Za-z0-9]/.test(r) && !/^[A-Za-z]{1,2}$/.test(r) && /^[\w\s.,!?'"&:;()$%#@\-\u2019]+$/.test(r) && !/^[A-Z0-9"]{1,3}$/.test(r)).join(" / ");
+      const text = (nm && !/^graphic$/i.test(nm) ? nm : words).slice(0, 160); if (!text) return;
+      const fams = [...new Set(fonts.map(fam))], wts = [...new Set(fonts.map(wt))];
+      const style = "text in the " + fams.join(" / ") + " font" + (wts.length > 1 || wts[0] !== "regular" ? " (" + wts.join(" and ") + ")" : "");
+      const k = text + "|" + style; if (seen.has(k)) return; seen.add(k); out.push({ text, style }); });
+    return out.slice(0, 40);
+  } catch (_) { return []; }
+}
 function tsTitleStyles(xmlText){
-  try { if (!xmlText || !/<fcpxml/i.test(xmlText)) return [];
+  try { if (xmlText && /<xmeml/i.test(xmlText)) return tsPrTitleStyles(xmlText);
+    if (!xmlText || !/<fcpxml/i.test(xmlText)) return [];
     const doc = new DOMParser().parseFromString(xmlText, "text/xml"), out = [], seen = new Set();
     const col = v => { const c = String(v || "").trim().split(/\s+/).map(Number); if (c.length < 3 || c.some(isNaN)) return null; const [r, g, b] = c, mx = Math.max(r, g, b), mn = Math.min(r, g, b);
       if (mx < 0.18) return "black"; if (mn > 0.85) return "white"; if (mx - mn < 0.12) return mx > 0.6 ? "light grey" : "grey";
@@ -4705,6 +4740,14 @@ function fcFindIn(gold, pic, fracs, flip){
   }
   all.sort((a, b) => a - b); return { ...best, med: all.length ? all[all.length >> 1] : 0 };
 }
+/* the parts a crop cuts away, blacked out. The crop is in percent of the whole source frame (cr.l/r/t/b, 0-1); the canvas
+   is the source cut to the golden edit's shape around its centre, as fcGrab reads it (vw x vh is the whole source) */
+function fcCropMask(c, cr, vw, vh){ if (!c) return c; vw = vw || c.width; vh = vh || c.height;
+  const W = c.width, H = c.height, ar = W / H; let sw = vw, sh = vw / ar; if (sh > vh){ sh = vh; sw = vh * ar; }
+  const X = x => (x - (vw - sw) / 2) / sw * W, Y = y => (y - (vh - sh) / 2) / sh * H;
+  const x0 = Math.max(0, X(cr.l * vw)), x1 = Math.min(W, X((1 - cr.r) * vw)), y0 = Math.max(0, Y(cr.t * vh)), y1 = Math.min(H, Y((1 - cr.b) * vh));
+  const o = document.createElement("canvas"); o.width = W; o.height = H; const g = o.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  if (x1 > x0 && y1 > y0) g.drawImage(c, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0); return o; }
 /* a canvas mirrored */
 function fcFlip(c, H = true, V = false){ if (!c || (!H && !V)) return c; const o = document.createElement("canvas"); o.width = c.width; o.height = c.height; const g = o.getContext("2d");
   g.translate(H ? c.width : 0, V ? c.height : 0); g.scale(H ? -1 : 1, V ? -1 : 1); g.drawImage(c, 0, 0); return o; }
@@ -4737,6 +4780,28 @@ function fcZS(R, lo, hi, keep){
 /* the file's frames as Claude sees them: when the golden edit is clearly a zoomed-in, shifted view of the same picture,
    the file's frames are cropped to that view first, so Claude compares like with like (a punch-in otherwise looks like a
    different angle). Only when zooming makes the frames clearly closer; the text tells Claude the frames were zoomed. */
+/* a rotated, moved or edge-cropped shot: the file's frames placed the way the edit places them, before Claude compares
+   them. Editors differ in direction and units (which way is up, percent of width or of height), so every reading is
+   tried and the one that brings the frames clearly closer to the golden edit is kept; none of them helping changes nothing. */
+function fcPlaceTry(r, sf, gf){
+  const rot = r.rot && Math.abs(r.rot) > 1 ? r.rot : 0, pos = r.pos || null, fcrop = r.crop && r.crop.u === "fcp" ? r.crop : null;
+  if (!rot && !pos && !fcrop) return { sf, txt: "" };
+  const pairs = sf.map((s, k) => s && gf[k] ? [s, gf[k]] : null).filter(Boolean); if (!pairs.length) return { sf, txt: "" };
+  const w = 48, gray = c => { const h = Math.max(8, Math.round(w * c.height / c.width)), t = document.createElement("canvas"); t.width = w; t.height = h; const g = t.getContext("2d", { willReadFrequently: true });
+    g.drawImage(c, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, o = new Float32Array(w * h); for (let i = 0; i < o.length; i++) o[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; return o; };
+  const G = pairs.map(p => gray(p[1])), err = list => list.reduce((s, c, k) => { const a = gray(c), b = G[k]; let e = 0; for (let i = 0; i < a.length; i++) e += Math.abs(a[i] - b[i]); return s + e / a.length; }, 0) / list.length;
+  const sc = !r.kfT && r.sc0 && Math.abs(r.sc0 - 100) >= 2 ? r.sc0 / 100 : 1;
+  const place = (c, o) => { const W = c.width, H = c.height, out = document.createElement("canvas"); out.width = W; out.height = H; const g = out.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+    let src = c; if (fcrop){ const u = o.cu === "h" ? [H / 100, H / 100] : [W / 100, H / 100]; src = document.createElement("canvas"); src.width = W; src.height = H; const q = src.getContext("2d"); q.fillStyle = "#000"; q.fillRect(0, 0, W, H);
+      const x0 = fcrop.l * u[0], y0 = fcrop.t * u[1], x1 = W - fcrop.r * u[0], y1 = H - fcrop.b * u[1]; if (x1 > x0 && y1 > y0) q.drawImage(c, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0); }
+    g.translate(W / 2 + (pos ? o.sx * pos.x * (o.xu === "h" ? H : W) : 0), H / 2 + (pos ? o.sy * pos.y * H : 0)); if (rot) g.rotate(o.rs * rot * Math.PI / 180); g.scale(sc, sc); g.drawImage(src, -W / 2, -H / 2); return out; };
+  const opts = []; for (const rs of rot ? [1, -1] : [1]) for (const sx of pos ? [1, -1] : [1]) for (const sy of pos ? [1, -1] : [1]) for (const xu of pos ? ["w", "h"] : ["w"]) for (const cu of fcrop ? ["h", "w"] : ["w"]) opts.push({ rs, sx, sy, xu, cu });
+  const base = err(pairs.map(p => p[0])); let best = null;
+  for (const o of opts){ const e = err(pairs.map(p => place(p[0], o))); if (!best || e < best.e) best = { o, e }; }
+  if (!best || best.e > 0.8 * base) return { sf, txt: "" };
+  const how = [rot ? "rotated " + Math.round(Math.abs(rot)) + "°" : "", pos ? "shifted" : "", sc !== 1 ? "scaled to " + Math.round(sc * 100) + "%" : "", fcrop ? "cropped" : ""].filter(Boolean).join(", ");
+  return { sf: sf.map(c => c ? place(c, best.o) : c), txt: "The F frames are shown placed the way the edit places this shot (" + how + "), so compare the content." };
+}
 function fcMatchView(sf, gf){
   const zs = sf.map((s, k) => s && gf[k] ? fcZoomMatch(s, gf[k]) : null), ok = zs.filter(z => z && z.us >= 1.08 && z.e < 0.75 * z.same && z.e < 14);
   if (ok.length < Math.max(1, Math.ceil(zs.filter(Boolean).length / 2))) return { sf, zoom: null };
@@ -4865,15 +4930,23 @@ async function fcPlayable(url, name){
     msg = stem(name) + " can't be played in this browser" + (hevc ? ": it's most likely HEVC (H.265, the iPhone format), which this browser can't decode. On Windows, install Microsoft's \"HEVC Video Extensions\" from the Microsoft Store, or open the app in Microsoft Edge; Chrome and Safari on a Mac play it." : "."); }
   fcPlayCache.set(url, msg); return msg;
 }
-async function fcPlayCheck(vids){ const out = []; for (const x of [vids.gold, ...(vids.clips || [])].filter(Boolean)){ const m = await fcPlayable(x.url, x.name); if (m) out.push(m); } return out; }
+async function fcPlayCheck(vids){ const out = [];
+  for (const x of [vids.gold, ...(vids.clips || [])].filter(Boolean)){
+    /* a file picked from OneDrive/iCloud/Dropbox that isn't downloaded, or moved since: the browser can't read its bytes */
+    if (x.blob && x.blob.slice){ try { await x.blob.slice(0, 1).arrayBuffer(); } catch (e) { out.push(stem(x.name) + " couldn't be read: " + pjErrText(e) + "."); continue; } }
+    const m = await fcPlayable(x.url, x.name); if (m) out.push(m); }
+  return out; }
 function fcPoolHold(){ fcPoolUsers++; let done = false; return () => { if (done) return; done = true; fcPoolUsers = Math.max(0, fcPoolUsers - 1); if (!fcPoolUsers) fcPoolClose(); }; }
-async function fcGrab(url, times, W, H, sig, key){
-  /* key: a separate, newly opened video for the same file (the double-check of flags reads its frames afresh) */
+/* a video's size and length through the shared reader (no frames read) */
+async function fcInfo(url, sig){ const r = await fcGrab(url, [], 16, 16, sig); return { w: r.vw, h: r.vh, dur: r.dur }; }
+async function fcGrab(url, times, W, H, sig, key, opts){
+  /* key: a separate, newly opened video for the same file (the double-check of flags reads its frames afresh).
+     opts.fast: don't re-read a frame just because it matches the previous one (a still picture held for seconds) */
   key = key ? url + "#" + key : url; let P = fcPool.get(key);
   if (!P){ const v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url; P = { v, lock: Promise.resolve(), ready: null }; fcPool.set(key, P); }
-  const run = P.lock.then(() => fcGrab1(P, times, W, H, sig)); P.lock = run.catch(() => {}); return run;
+  const run = P.lock.then(() => fcGrab1(P, times, W, H, sig, opts || {})); P.lock = run.catch(() => {}); return run;
 }
-async function fcGrab1(P, times, W, H, sig){
+async function fcGrab1(P, times, W, H, sig, opts){
   const v = P.v, out = [];
   try {
     if (!P.ready) P.ready = tsWait(v, "loadedmetadata", 60000, sig); await P.ready; P.ready = Promise.resolve();
@@ -4892,12 +4965,12 @@ async function fcGrab1(P, times, W, H, sig){
         v.currentTime = want; await tsWait(v, "seeked", 30000, sig); if (tries) await painted(); else await Promise.race([painted(), fcSleep(60)]);
         if (tries >= 2) await fcSleep(300);
         g.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
-        const s = sig8(), stale = P.last && P.last.s === s && Math.abs(P.last.t - t) > 0.2;
+        const s = sig8(), stale = !opts.fast && P.last && P.last.s === s && Math.abs(P.last.t - t) > 0.2;
         if (!blank(g) && !stale){ P.last = { s, t }; break; }
         if (tries === 3) P.last = { s, t };
       }
       out.push(c); }
-    out.vw = vw; out.vh = vh;
+    out.vw = vw; out.vh = vh; out.dur = v.duration;
   } catch (e) { fcPool.forEach((x, k) => { if (x === P) fcPool.delete(k); }); try { v.removeAttribute("src"); v.load(); } catch (_) {} throw e; }   /* a failed video is reopened next time */
   return out;
 }
@@ -4965,7 +5038,7 @@ async function fcRun(){
           const xi = xa.find(a => tsNormName(a.name) === tsNormName(m.name)); r.exp = xi ? xi.r0 - (xi.s || 0) : null; r.expAt = xi ? xi.r0 : null;
           r.expScore = r.exp != null && r.at ? r.at(r.exp) : null; delete r.at;
           musicRes.push({ name: m.name, ...r }); }
-        catch (e) { if (e.name === "AbortError") throw e; musicRes.push({ name: m.name, err: e.message || String(e) }); }
+        catch (e) { if (e.name === "AbortError") throw e; musicRes.push({ name: m.name, err: (e.name === "NotReadableError" ? "NotReadable: " : "") + (e.message || String(e)) }); }
       }
     }
     const SB = new Array(clips.length).fill(null);
@@ -4978,7 +5051,7 @@ async function fcRun(){
         try { const bytes = await tsBytes(c.url, sig, () => {}); srcs[ci] = await tsFingerprintRetry(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
           if (srcs[ci].cov) warn.push("this browser could only read " + stem(c.name) + " up to " + srcs[ci].cov.toFixed(1) + " s of " + srcs[ci].dur.toFixed(1) + " s, so shots from later in it weren't judged (press Check Files again to retry)");
           if (GB && bytes.byteLength < 6e8){ try { SB[ci] = tsBands(await tsDecode16k(bytes, srcs[ci].dur + 1)); } catch (e) { if (e.name === "AbortError") throw e; } } }
-        catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + (e.message || e) + ")"); }
+        catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + pjErrText(e) + ")"); }
         pct[ci] = 1; show();
       }
     }));
@@ -5026,6 +5099,8 @@ async function fcRun(){
          switched off in the editor (the clip is only heard, e.g. as a voiceover), which XML exports don't record. Once
          one clip on a track shows this, the rest of that track is treated the same way, unless it matches itself. */
       const hidTop = [];
+      { const RVd = pjRv(P, gdur), dis = (RVd && RVd.disabled) || [];
+        if (dis.length) ev.forEach(e => { if (e.unders && dis.some(d => tsNormName(d.name) === tsNormName(e.clip || "") && e.r0 >= d.r0 - 0.1 && e.r1 <= d.r1 + 0.1)) e.offHint = true; }); }
       if (ev.some(e => e.unders)){
         const ok = q => q.status === "confirmed" || q.status === "consistent", tryU = e => { const us = fcNtsc(e.unders, gfps), ur = tsEdlCheck({ ...E, events: us }, G, srcs, clips); return { us, ur }; };
         /* evidence per track: pieces the golden edit doesn't show while the footage under them matches frame for frame,
@@ -5035,8 +5110,8 @@ async function fcRun(){
           if (ok(rows[i])){ v.no++; return; } if (rows[i].status !== "contradicted") return; const { us, ur } = tryU(e);
           const okL = ur.reduce((s, q, k) => s + (q.status === "confirmed" ? us[k].r1 - us[k].r0 : 0), 0); if (okL >= 0.6 * (e.r1 - e.r0)) v.yes++; });
         const offTracks = new Set(Object.keys(vote).filter(k => vote[k].yes >= 2 && vote[k].yes > vote[k].no).map(Number));
-        if (offTracks.size){ const nev = [];
-          ev.forEach((e, i) => { if (e.unders && offTracks.has(e.track) && !(rows[i] && ok(rows[i]))){ const { us, ur } = tryU(e);
+        if (offTracks.size || ev.some(e => e.offHint)){ const nev = [];
+          ev.forEach((e, i) => { if (e.unders && (offTracks.has(e.track) || (e.offHint && rows[i] && rows[i].status === "contradicted")) && !(rows[i] && ok(rows[i]))){ const { us, ur } = tryU(e);
               if (!ur.some(q => q.status === "contradicted")){ hidTop.push({ clip: e.clip, r0: e.r0, r1: e.r1 }); us.forEach(u => nev.push({ ...u })); return; } }
             nev.push(e); });
           /* pieces of one shot split only by where the hidden clip started or ended are one shot again */
@@ -5322,6 +5397,10 @@ async function fcRun(){
       aliasNotes.forEach(n => res.notes.push(n));
       if (meta.fpsFix) res.notes.push("The XML labels its frame rate " + meta.fpsFix.from + " fps, but its frames line up with the golden edit at " + meta.fpsFix.to + " fps: Premiere rounds near-" + Math.round(meta.fpsFix.to) + " fps footage (phone clips, 29.97 fps) down when it exports, so the timings were read at " + meta.fpsFix.to + " fps.");
       if (meta.hidden && meta.hidden.length) offNote(meta.hidden, "that track is switched off in the Resolve project, so " + "only its sound is used there (a voiceover, for example).");
+      if (meta.invisible && meta.invisible.length){ const by = {}; meta.invisible.forEach(h => { const nm = h.kind === "title" ? "A title" : stem(h.clip); (by[nm] = by[nm] || []).push(h); });
+        Object.entries(by).forEach(([nm, hs]) => res.notes.push(nm + " at " + hs.slice(0, 6).map(h => fcGR(h.r0, h.r1)).join(", ") + (hs.length > 6 ? " and " + (hs.length - 6) + " more" : "") + " is set to 0% opacity in the " + kind + ", so it isn't seen there (only its sound is used, if it has any); it wasn't checked against the picture.")); }
+      { const cr = rows.filter(r => r.crop && !r.gen); if (cr.length){ const by = {}; cr.forEach(r => { (by[stem(r.clip)] = by[stem(r.clip)] || []).push(r); });
+        Object.entries(by).forEach(([nm, rs]) => res.notes.push(nm + " at " + rs.slice(0, 6).map(r => fcGR(r.r0, r.r1)).join(", ") + (rs.length > 6 ? " and " + (rs.length - 6) + " more" : "") + " is cropped in the " + kind + " (its edges are cut away), so those parts of the frame were left out when comparing.")); } }
       if (hidTop.length) offNote(hidTop, "the golden edit doesn't show it there while the shots underneath match: its track was most likely switched off in the editor, so only its sound is used (a voiceover, for example).");
       res.fx = fx.map(x => ({ ...x, idx: x.row ? x.row.idx : null, row: undefined }));
       /* overlays: text, picture-in-picture and images placed on top */
@@ -5355,7 +5434,8 @@ async function fcRun(){
     const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
     /* "Checking zooms 5 of 27 (15%)" */
     const stepP = (label, i, n) => prog(label + " " + Math.min(n, i + 1) + " of " + n + " (" + Math.round(i / Math.max(1, n) * 100) + "%)");
-    const fcFl = (r, arr) => { const H = !!((r.flipH && !r.flipBad) || r.mirror), Vv = !!(r.flipV && !r.flipBad); if (!(H || Vv)) return arr; const o = arr.map(c => fcFlip(c, H, Vv)); o.vw = arr.vw; o.vh = arr.vh; return o; };
+    const fcFl = (r, arr) => { const H = !!((r.flipH && !r.flipBad) || r.mirror), Vv = !!(r.flipV && !r.flipBad), cr = r.crop && r.crop.u === "pct" ? r.crop : null; if (!(H || Vv || cr)) return arr;
+      const o = arr.map(c => fcFlip(cr ? fcCropMask(c, cr, arr.vw, arr.vh) : c, H, Vv)); o.vw = arr.vw; o.vh = arr.vh; return o; };
     /* Claude looks at the doubtful shots: golden-edit frames next to the file's source frames */
     const doubt = []; files.forEach(f => f.rows.filter(r => r.doubt).forEach(r => doubt.push({ f, r })));
     let claude = null;
@@ -5743,8 +5823,8 @@ async function fcRun(){
       const rowsImg = [];
       for (const it of items){
         const r = it.r, ts = fcTs(r, it.f.trans), ss = ts.map(t => r.s0 + (t - r.r0) * r.speed);
-        const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf0 = r.sf || fcFl(r, await fcGrab(clips[r.ci].url, ss, FW, FH, sig)), mv = fcMatchView(sf0, gf);
-        it.view = mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "";
+        const gf = r.gf || await fcGrab(v.gold.url, ts, FW, FH, sig), sf1 = r.sf || fcFl(r, await fcGrab(clips[r.ci].url, ss, FW, FH, sig)), pl = fcPlaceTry(r, sf1, gf), mv = pl.txt ? { sf: pl.sf, zoom: null } : fcMatchView(sf1, gf);
+        it.view = pl.txt || (mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "");
         rowsImg.push({ id: it.id, gf, sf: mv.sf });
       }
       const sheets = [];
@@ -5888,7 +5968,8 @@ async function fcRun(){
           try { const rowsImg = [];
             for (const [q, c] of cc.entries()){ const r = c.iss.cf.r, ts = fcClear((look === 1 ? [0.25, 0.45, 0.7] : [0.18, 0.55, 0.82]).map(x => lerp([r.r0, r.r1], x)), r, c.f.trans);
               const gf = [], sf0 = []; for (const t of ts){ gf.push(await g1(v.gold.url, t, look)); sf0.push(fcFl(r, [await g1(clips[r.ci].url, r.s0 + (t - r.r0) * r.speed, look)])[0]); }
-              const mv = fcMatchView(sf0, gf); c.view = mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "";
+              const pl = fcPlaceTry(r, sf0, gf), mv = pl.txt ? { sf: pl.sf, zoom: null } : fcMatchView(sf0, gf);
+              c.view = pl.txt || (mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "");
               rowsImg.push({ id: q + 1, gf, sf: mv.sf }); }
             const sheets = [];
             for (let p = 0; p < rowsImg.length; p += 3){
@@ -5926,7 +6007,7 @@ async function fcRun(){
       f.verdict = checked < 0.5 * f.n && !high ? "unsure" : bad ? "bad" : high === 0 ? "ok" : "mostly";
     });
     const proj = P ? { label: P.label, count: P.count, edl: P.edl && P.edl.name, xml: P.xml && P.xml.name, edlNames: P.edlNames, xmlNames: P.xmlNames, srtNames: P.srtNames, srt: P.srt && P.srt.name,
-      music: P.music.map(m => m.name), project: P.project, notes: P.notes, videos: P.videos.length, other: P.other, caps, musicRes,
+      music: P.music.map(m => m.name), project: P.project, notes: P.notes, videos: P.videos.length, other: P.other, caps, musicRes, warns: P.warns || [],
       usedEdl: !!(P.edl && !task.edlUpload && !sc(task.n, "edl").trim()), usedXml: !!(P.xml && !task.xmlUpload && !sc(task.n, "xml").trim()) } : pjErr ? { err: pjErr } : null;
     if (textMeta) warn.push("Claude read the on-screen text (\u2248 $" + (textMeta.cost_usd || 0).toFixed(3) + ")");
     task.fcRes = { at: Date.now(), files, warn, proj, edlAudioOnly, claude: claude && claude.meta, claudeSummary: claude && claude.report && claude.report.summary, gdur };
@@ -5949,6 +6030,7 @@ function fcProjCard(J, li){
     J.music.length ? J.music.length + " sound file" + (J.music.length === 1 ? "" : "s") + " (" + J.music.join(", ") + ")" : "", J.project.length ? "project file (" + J.project.join(", ") + ")" : "", J.notes.length ? J.notes.length + " text note" + (J.notes.length === 1 ? "" : "s") : ""].filter(Boolean);
   const facts = [li("ok", "Found " + J.count + " file" + (J.count === 1 ? "" : "s") + ": " + (found.join("; ") || "nothing the check uses") + (J.videos ? "; " + J.videos + " video" + (J.videos === 1 ? "" : "s") + " skipped (not needed here)" : ""))];
   let bad = 0, warnN = 0;
+  (J.warns || []).forEach(w => { warnN++; facts.push(li("warn", esc(w) + ".")); });
   if (J.caps){ const L = J.caps.list, y = L.filter(c => c.ok).length, n = L.filter(c => c.ok === false).length; bad += n;
     facts.push(li(n ? "bad" : "ok", "Captions: " + L.length + " (" + L.map(c => fcGR(c.t0, c.t1) + " \u201c" + esc(c.text) + "\u201d" + (c.cl && c.cl.verdict === "different" ? " (the golden edit shows \u201c" + esc(c.cl.seen_text) + "\u201d)" : c.cl && c.cl.verdict === "missing" ? " (not on screen)" : "")).join("; ") + ")" + (y === L.length ? (L.length === 1 ? ", seen" : ", all seen") + " in the golden edit" + (L.some(c => c.cl) ? " with the same words" : "") : (y ? "; " + y + " seen" : "") + (n ? "; " + n + " missing or worded differently in the golden edit" : "") + (L.length - y - n ? "; " + (L.length - y - n) + " can't be told" : "")))); }
   (J.musicRes || []).forEach(m => {
