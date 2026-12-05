@@ -6078,67 +6078,78 @@ async function fcRun(){
       f.notes.push("Shot " + r.idx + " (" + fcG(r.r0) + ") couldn't be confirmed against " + where + (c ? " (Claude: " + c.reason + ")" : "") + ".");
     });
     /* double-check every flag before it's reported: the same test again on fresh evidence (a newly opened video, other
-       moments of the shot, clear of transitions and dark frames). A flag is reported only when at least 2 of 3 looks
-       agree (the first look and up to two more); one that isn't confirmed moves to the notes, so a subtle real problem
-       still shows. Flags Claude raised get a second Claude look at other frames. */
+       moments of the shot, clear of transitions and dark frames). A flag is reported when 4 of 7 looks agree (the first
+       look and up to six more; poor frames don't vote); one that isn't confirmed moves to the notes, so a subtle real
+       problem still shows. Flags Claude raised get six Claude looks at other frames, all in one round. */
     try {
       const cfl = []; files.forEach(f => f.issues.forEach(iss => { if (iss.sev === "high" && iss.cf) cfl.push({ f, iss, v: [] }); }));
       const lerp = (t, q) => t[0] + (t[1] - t[0]) * q;
       const dark = c => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let s = 0, n = 0; for (let k = 0; k < d.length; k += 32){ s += 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2]; n++; } return s / n < 16; };
-      const g1 = async (url, t, look, W = FW, H = FH) => (await fcGrab(url, [t], W, H, sig, "cf" + look))[0];
-      const srcT = (S, t) => S.a + (t - S.r0) * S.sp, okT = (S, t) => { const x = srcT(S, t); return x > 0.03 && x < (srcDur[S.ci] || 1e9) - 0.03; };
+      /* up to 6 re-checks per flag (looks 1-6, after the first look that raised it). Looks alternate between two sets of
+         moments in the shot, and looks 3-6 move those moments a frame or few, so each one sees different frames; two
+         freshly opened copies of each video are used in turn */
+      let curDt = 0; const DT = [0, 0, 0.05, -0.05, 0.1, -0.1], base = look => look % 2 ? 1 : 2;
+      const g1raw = async (url, t, look, W = FW, H = FH) => (await fcGrab(url, [t], W, H, sig, "cf" + base(look)))[0];
+      const g1 = (url, t, look, W, H) => g1raw(url, url === v.gold.url ? Math.max(0.02, Math.min(gdur - 0.03, t + curDt)) : t, look, W, H);
+      const srcT = (S, t) => S.a + (t + curDt - S.r0) * S.sp, okT = (S, t) => { const x = srcT(S, t); return x > 0.03 && x < (srcDur[S.ci] || 1e9) - 0.03; };
       const sgrab = async (S, t, look) => { const c = await g1(clips[S.ci].url, srcT(S, t), look); return c && (S.H || S.V) ? fcFlip(c, S.H, S.V) : c; };
-      const gGood = async (t, look) => { const g = await g1(v.gold.url, t, look); return g && !dark(g) ? g : null; };
+      /* a poor frame (dark, or so plain it matches almost anything) isn't used: a look made only of poor frames abstains */
+      const flat = c => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let m = 0, s2 = 0, n = 0; for (let k = 0; k < d.length; k += 32){ const l = 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2]; m += l; s2 += l * l; n++; } m /= n; return Math.sqrt(Math.max(0, s2 / n - m * m)) < 9; };
+      const gGood = async (t, look) => { const g = await g1(v.gold.url, t, look); return g && !dark(g) && !flat(g) ? g : null; };
       const LOOK = {
         /* the golden frames against two readings of the source: the one the flag says (X) has to fit clearly better than the file's (F) */
         pair: async (cf, look, f) => {
           let t0 = cf.t[0], t1 = cf.t[1]; if (cf.fps){ t0 += 0.35 / cf.fps; t1 -= 0.35 / cf.fps; if (t1 < t0) t0 = t1 = (cf.t[0] + cf.t[1]) / 2; }
-          const fr = cf.ends ? (look === 1 ? [0.1, 0.9] : [0.18, 0.82]) : cf.fps ? (look === 1 ? [0.5] : [0.25, 0.75]) : (look === 1 ? [0.3, 0.7] : [0.15, 0.5, 0.85]);
+          const fr = cf.ends ? (base(look) === 1 ? [0.1, 0.9] : [0.18, 0.82]) : cf.fps ? (base(look) === 1 ? [0.5] : [0.25, 0.75]) : (base(look) === 1 ? [0.3, 0.7] : [0.15, 0.5, 0.85]);
           let ts = fr.map(q => lerp([t0, t1], q)); if (!cf.fps) ts = fcClear(ts, { r0: cf.t[0], r1: cf.t[1] }, f.trans);
           let eX = 0, eF = 0, n = 0;
           for (const t of ts){ if (!okT(cf.X, t) || !okT(cf.F, t)) continue; const g = await gGood(t, look); if (!g) continue;
             const x = await sgrab(cf.X, t, look), y = await sgrab(cf.F, t, look); if (!x || !y) continue;
             eX += fcZoomMatch(x, g).strict; eF += fcZoomMatch(y, g).strict; n++; await fcYield(); }
-          return n ? (cf.k === "cut" ? (eX < 0.8 * eF ? true : eX < eF ? null : false) : eX < 0.8 * eF) : null; },
+          if (!n) return null; eX /= n; eF /= n;
+          if (cf.k === "cut") return eX < 0.8 * eF ? true : eX < eF ? null : false;
+          /* a strong look either way: the flag's reading clearly fits better (agrees), or the file's own reading fits well
+             (disagrees). When neither fits (blur, motion, a busy frame), the look abstains rather than clearing the flag */
+          return eX < 0.8 * eF ? true : eF >= 10 && eX >= 10 ? null : false; },
         /* a cut point off: across the golden edit's cut the picture jumps, across the file's it doesn't, and the frames in
            between don't look more like the shot the file says (footage that carries on, as in a jump cut, differs only a little) */
-        cut: async (cf, look, f) => { const h = (look === 1 ? 0.5 : 1.5) / cf.fps, d = async t => { const a = await g1(v.gold.url, t - h, look), b = await g1(v.gold.url, t + h, look); if (!a || !b) return null; const W = 64, H = Math.max(16, Math.round(64 * a.height / a.width)), A = tsGray(a, 0, a.width, a.height, W, H), B = tsGray(b, 0, b.width, b.height, W, H); let x = 0; for (let i = 0; i < A.length; i++) x += Math.abs(A[i] - B[i]); return x / A.length; };
+        cut: async (cf, look, f) => { const h = (base(look) === 1 ? 0.5 : 1.5) / cf.fps, d = async t => { const a = await g1raw(v.gold.url, t - h, look), b = await g1raw(v.gold.url, t + h, look); if (!a || !b) return null; const W = 64, H = Math.max(16, Math.round(64 * a.height / a.width)), A = tsGray(a, 0, a.width, a.height, W, H), B = tsGray(b, 0, b.width, b.height, W, H); let x = 0; for (let i = 0; i < A.length; i++) x += Math.abs(A[i] - B[i]); return x / A.length; };
           const dG = await d(cf.tg), dF = await d(cf.tf); if (dG == null || dF == null) return null;
           const p = await LOOK.pair(cf, look, f);
           return dG > 2 * dF + 1 && dG > 2.5 && p !== false ? true : p === true; },
         /* an extra cut: the source fits just before it and clearly doesn't just after */
-        extra: async (cf, look) => { const d = look === 1 ? 0.22 : 0.3, tb = cf.t - d, ta = Math.min(cf.r1 - 0.04, cf.t + d); if (ta <= cf.t + 0.05 || !okT(cf.S, tb) || !okT(cf.S, ta)) return null;
+        extra: async (cf, look) => { const d = base(look) === 1 ? 0.22 : 0.3, tb = cf.t - d, ta = Math.min(cf.r1 - 0.04, cf.t + d); if (ta <= cf.t + 0.05 || !okT(cf.S, tb) || !okT(cf.S, ta)) return null;
           const gb = await gGood(tb, look), ga = await gGood(ta, look), sb = await sgrab(cf.S, tb, look), sa = await sgrab(cf.S, ta, look); if (!gb || !ga || !sb || !sa) return null;
           const eb = fcZoomMatch(sb, gb).strict, ea = fcZoomMatch(sa, ga).strict; return ea > 2 * eb && ea > 10; },
         /* not frozen: two moments of the shot clearly differ */
-        freeze: async (cf, look) => { const fr = look === 1 ? [0.3, 0.7] : [0.15, 0.85], a = await g1(v.gold.url, lerp(cf.t, fr[0]), look), b = await g1(v.gold.url, lerp(cf.t, fr[1]), look);
+        freeze: async (cf, look) => { const fr = base(look) === 1 ? [0.3, 0.7] : [0.15, 0.85], a = await g1(v.gold.url, lerp(cf.t, fr[0]), look), b = await g1(v.gold.url, lerp(cf.t, fr[1]), look);
           return a && b ? fcZoomMatch(a, b).same >= 8 : null; },
         /* a plain colour the file names: the golden edit clearly shows a picture at other moments too */
-        gen: async (cf, look) => { const fr = look === 1 ? [0.3, 0.7] : [0.15, 0.85], out = [];
+        gen: async (cf, look) => { const fr = base(look) === 1 ? [0.3, 0.7] : [0.15, 0.85], out = [];
           for (const q of fr){ const g = await g1(v.gold.url, lerp(cf.t, q), look); if (!g) continue; const d = g.getContext("2d").getImageData(0, 0, g.width, g.height).data;
             let m = 0, s2 = 0, n = 0; for (let i = 0; i < d.length; i += 16){ const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; m += l; s2 += l * l; n++; } m /= n; out.push(Math.sqrt(Math.max(0, s2 / n - m * m))); }
           return out.length ? out.every(x => x > 35) : null; },
         /* text or an image on top: still nothing on the shot at other moments */
-        over: async (cf, look) => { const u = cf.u, fr = look === 1 ? [0.3, 0.7] : [0.2, 0.8], out = [];
+        over: async (cf, look) => { const u = cf.u, fr = base(look) === 1 ? [0.3, 0.7] : [0.2, 0.8], out = [];
           for (const q of fr){ const t = lerp(cf.t, q), S = { ci: u.ci, a: u.s0, r0: u.r0, sp: u.speed, H: u.flip }; if (!okT(S, t)) continue;
             const g = await gGood(t, look), s0 = g && await sgrab(S, t, look); if (!g || !s0) continue; const z = fcZoomMatch(s0, g); if (Math.min(z.e, z.same) >= 10) continue;
             const fin = fcDiffFrac(s0, g, z); out.push(fin < 0.004 ? true : fin > 0.012 ? false : null); }
           return out.includes(false) ? false : out.includes(true) ? true : null; },
         /* picture-in-picture: still not found at other moments */
-        pip: async (cf, look) => { const x = cf.x, gd = cf.goldDims; if (!gd) return null; const fr = look === 1 ? [0.5] : [0.15, 0.85], hits = [];
+        pip: async (cf, look) => { const x = cf.x, gd = cf.goldDims; if (!gd) return null; const fr = base(look) === 1 ? [0.5] : [0.15, 0.85], hits = [];
           for (const q of fr){ const t = lerp([x.t0, x.t1], q);
             const g = (await fcGrabFull(v.gold.url, t, sig, 240)).c, p = await fcGrabFull(clips[x.oci].url, x.o.s0 + (t - x.o.r0) * (x.o.reversed ? -x.o.speed : x.o.speed), sig, 160);
             const fit = Math.min(1, (gd[1] * p.vw / p.vh) / gd[0]), nat = p.vw / gd[0], sc = x.o.scale / 100;
             hits.push(fcFindIn(g, p.c, [...new Set([fit, nat].flatMap(b => [0.9, 1, 1.1].map(k => +(b * sc * k).toFixed(3))))].filter(q => q > 0.08 && q <= 1), !!x.o.flipH)); }
           return hits.some(q => q.ncc > 0.75 || (q.ncc > 0.6 && q.ncc > q.med + 0.3)) ? false : hits.every(q => q.ncc < 0.55) ? true : null; },
         /* a transition: the golden frames at other points of it still show no mix */
-        trans: async (cf, look) => { const t = cf.tr, d = look === 1 ? 0.08 : 0.12, m = lerp([t.r0, t.r1], look === 1 ? 0.4 : 0.6);
-          const g = await fcGrab(v.gold.url, [Math.max(0.02, t.r0 - d), m, Math.min(gdur - 0.03, t.r1 + d)], FW, FH, sig, "cf" + look); if (!g.every(Boolean)) return null;
+        trans: async (cf, look) => { const t = cf.tr, d = base(look) === 1 ? 0.08 : 0.12, m = lerp([t.r0, t.r1], base(look) === 1 ? 0.4 : 0.6);
+          const g = await fcGrab(v.gold.url, [Math.max(0.02, t.r0 - d), m, Math.min(gdur - 0.03, t.r1 + d)], FW, FH, sig, "cf" + base(look)); if (!g.every(Boolean)) return null;
           return !fcBlend(g[0], g[1], g[2], cf.nm).seen; },
         /* a zoom: measured again at other moments, it still fits none of the readings of the file's scale */
         zoom: async (cf, look, f) => { const it = cf.it, r = it.row, all = it.expAll || [it.exp]; if (!r || !it.exp) return null;
           const steady = !it.slow && Math.abs(Math.log(it.exp[it.exp.length - 1] / it.exp[0])) < 0.01;
-          let ts = steady ? (look === 1 ? [0.35, 0.65] : [0.22, 0.78]).map(q => lerp([r.r0 + 0.08, r.r1 - 0.08], q)) : it.ts.map(t => Math.min(r.r1 - 0.06, Math.max(r.r0 + 0.06, t + (look === 1 ? 0.08 : -0.08))));
+          let ts = steady ? (base(look) === 1 ? [0.35, 0.65] : [0.22, 0.78]).map(q => lerp([r.r0 + 0.08, r.r1 - 0.08], q)) : it.ts.map(t => Math.min(r.r1 - 0.06, Math.max(r.r0 + 0.06, t + (base(look) === 1 ? 0.08 : -0.08))));
           ts = fcClear(ts, r, f.trans); const S = { ci: r.ci, a: r.s0, r0: r.r0, sp: r.speed }, ms = [];
           for (const [i, t] of ts.entries()){ if (!okT(S, t)) { ms.push(null); continue; } const g = await gGood(t, look), s0 = g && fcFl(r, [await sgrab(S, t, look)])[0]; if (!g || !s0){ ms.push(null); continue; }
             const k = steady ? 0 : Math.min(i, it.exp.length - 1), q = fcZoomNear(s0, g, all.map(e => e[k])); if (q){ ms.push({ m: q.s, k }); continue; }
@@ -6148,66 +6159,80 @@ async function fcRun(){
           const more = got.every(x => x.m > it.exp[x.k] * 1.08);
           return !fitsAny && !more; }
       };
+      /* the rule: 4 of 7 looks (the first look plus up to 6 re-checks). A re-check only votes when it's a strong look;
+         one made of poor frames abstains. Reported when 4 looks agree, or when more agree than disagree once all are in */
+      const NRE = 6, tally = c => ({ yes: 1 + c.v.filter(x => x === true).length, no: c.v.filter(x => x === false).length, left: NRE - c.v.length });
+      const settled = c => { const { yes, no, left } = tally(c); return yes >= 4 || no >= 4 || yes > no + left || yes + left <= no; };
+      const runLocal = async (c, fn) => { for (let look = 1; look <= NRE && !settled(c); look++){ let x = null; curDt = DT[look - 1] || 0;
+          try { x = await fn(look); } catch (e) { if (e.name === "AbortError") throw e; } curDt = 0; c.v.push(x); } };
       let cfI = 0; const local = cfl.filter(c => LOOK[c.iss.cf.k]);
-      for (const c of local){ stepP("Double-checking flags", cfI++, local.length);
-        for (const look of [1, 2]){ let x = null; try { x = await LOOK[c.iss.cf.k](c.iss.cf, look, c.f); } catch (e) { if (e.name === "AbortError") throw e; }
-          c.v.push(x); if (x === true) break; } }
+      for (const c of local){ stepP("Double-checking flags", cfI++, local.length); await runLocal(c, look => LOOK[c.iss.cf.k](c.iss.cf, look, c.f)); }
       cfl.filter(c => c.iss.cf.k === "pre").forEach(c => { c.v = c.iss.cf.v.slice(); });
-      /* Claude: a second (and if needed third) look at other frames */
+      /* Claude: all 6 re-checks of every flag in one round (each a different set of frames), split into a few requests
+         sent together when there are many */
       const ask = async body => { const res = await fetch("/api/verify", { method: "POST", signal: sig, headers: { "content-type": "application/json", "x-check-password": tcPass }, body: JSON.stringify(body) });
         if (!res.ok) throw new Error("HTTP " + res.status); const data = await res.json().catch(() => ({})); const by = {}; ((data.report || {}).items || []).forEach(q => { by[q.id] = q; }); return by; };
+      const inBatches = async (jobs, n) => { const out = new Array(jobs.length); let k = 0; await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, async () => { while (k < jobs.length){ const i = k++; out[i] = await jobs[i](); } })); return out; };
       const TW = aspect >= 1 ? 480 : Math.round(480 * aspect), TH = aspect >= 1 ? Math.round(480 / aspect) : 480;
-      for (const look of [1, 2]){
-        const ct = cfl.filter(c => c.iss.cf.k === "claudeText" && !c.v.includes(true));
-        if (ct.length && tcPass){ prog("Double-checking " + ct.length + " text flag" + (ct.length === 1 ? "" : "s") + " with Claude");
-          try { const frames = [];
-            for (const c of ct){ const it = c.iss.cf.it, L = it.t1 - it.t0; let pick = null;
-              for (const q of look === 1 ? [0.4, 0.6, 0.25, 0.75] : [0.65, 0.35, 0.8, 0.2]){ const g = await g1(v.gold.url, it.t0 + L * q, look, TW, TH); if (!g) continue; if (!pick) pick = g; if (!dark(g)){ pick = g; break; } }
-              frames.push(pick); }
-            const per = aspect >= 1 ? 2 : 4, rowsPer = aspect >= 1 ? 4 : 3, sheets = [];
-            for (let p0 = 0; p0 < frames.length; p0 += per * rowsPer){ const part = frames.slice(p0, p0 + per * rowsPer), cv = document.createElement("canvas"); cv.width = per * (TW + 8) + 8; cv.height = Math.ceil(part.length / per) * (TH + 30) + 8;
+      /* text flags: one frame per re-check, each from a different moment of the text's time on screen */
+      const ct = cfl.filter(c => c.iss.cf.k === "claudeText");
+      if (ct.length && tcPass){ prog("Double-checking " + ct.length + " text flag" + (ct.length === 1 ? "" : "s") + " with Claude (" + NRE + " looks each)");
+        try { const QS = [[0.4, 0.6, 0.25], [0.65, 0.35, 0.8], [0.5, 0.3, 0.7], [0.2, 0.55, 0.45], [0.75, 0.15, 0.6], [0.3, 0.85, 0.5]], entries = [];
+          for (const c of ct){ const it = c.iss.cf.it, L = it.t1 - it.t0;
+            for (let look = 1; look <= NRE; look++){ let pick = null;
+              for (const q of QS[look - 1]){ const g = await g1raw(v.gold.url, it.t0 + L * q, look, TW, TH); if (!g) continue; if (!pick) pick = g; if (!dark(g)){ pick = g; break; } }
+              entries.push({ c, look, fr: pick }); } }
+          const per = aspect >= 1 ? 2 : 4, rowsPer = aspect >= 1 ? 4 : 3, cap = per * rowsPer * 6, groups = [];
+          /* whole flags per request, as many as fit in 6 contact sheets */
+          let cur0 = []; for (const c of ct){ const es = entries.filter(e => e.c === c); if (cur0.length + es.length > cap){ groups.push(cur0); cur0 = []; } cur0 = cur0.concat(es); } if (cur0.length) groups.push(cur0);
+          await inBatches(groups.map(grp => async () => { const sheets = [];
+            for (let p0 = 0; p0 < grp.length; p0 += per * rowsPer){ const part = grp.slice(p0, p0 + per * rowsPer), cv = document.createElement("canvas"); cv.width = per * (TW + 8) + 8; cv.height = Math.ceil(part.length / per) * (TH + 30) + 8;
               const g = cv.getContext("2d"); g.fillStyle = "#111"; g.fillRect(0, 0, cv.width, cv.height); g.font = "bold 18px sans-serif";
-              part.forEach((fr, k) => { const x0 = 8 + (k % per) * (TW + 8), y0 = 8 + Math.floor(k / per) * (TH + 30); g.fillStyle = "#ffd60a"; g.fillText("#" + (p0 + k + 1), x0, y0 + 18); if (fr) g.drawImage(fr, x0, y0 + 24); });
+              part.forEach((e, k) => { const x0 = 8 + (k % per) * (TW + 8), y0 = 8 + Math.floor(k / per) * (TH + 30); g.fillStyle = "#ffd60a"; g.fillText("#" + (p0 + k + 1), x0, y0 + 18); if (e.fr) g.drawImage(e.fr, x0, y0 + 24); });
               sheets.push(cv.toDataURL("image/jpeg", 0.88).split(",")[1]); }
-            const by = await ask({ mode: "text", duration: gdur, sheets: sheets.slice(0, 6), items: ct.map((c, i) => { const it = c.iss.cf.it; return { id: i + 1, t0: it.t0, t1: it.t1, text: it.text, from: it.from === "captions" ? "captions file" : it.from }; }) });
-            ct.forEach((c, i) => { const q = by[i + 1], vd = q && q.verdict; c.v.push(vd === "different" || vd === "missing" ? true : vd === "shown" ? false : null); });
-          } catch (e) { if (e.name === "AbortError") throw e; ct.forEach(c => c.v.push(null)); } }
-        const cs = cfl.filter(c => c.iss.cf.k === "claudeShot" && !c.v.includes(true));
-        for (const c of cs.filter(c => c.iss.cf.alt)){ /* no Claude verdict the first time: the frames against the moment they were found at */
-          const r = c.iss.cf.r; let x = null; try { x = await LOOK.pair({ t: [r.r0, r.r1], X: c.iss.cf.alt, F: { ci: r.ci, a: r.s0, r0: r.r0, sp: r.speed, H: !!((r.flipH && !r.flipBad) || r.mirror), V: !!(r.flipV && !r.flipBad) } }, look, c.f); } catch (e) { if (e.name === "AbortError") throw e; }
-          c.v.push(x); }
-        const cc = cs.filter(c => !c.iss.cf.alt).slice(0, 12);
-        if (cc.length && tcPass){ prog("Double-checking " + cc.length + " shot flag" + (cc.length === 1 ? "" : "s") + " with Claude");
-          try { const rowsImg = [];
-            for (const [q, c] of cc.entries()){ const r = c.iss.cf.r, ts = fcClear((look === 1 ? [0.25, 0.45, 0.7] : [0.18, 0.55, 0.82]).map(x => lerp([r.r0, r.r1], x)), r, c.f.trans);
-              const gf = [], sf0 = []; for (const t of ts){ gf.push(await g1(v.gold.url, t, look)); sf0.push(fcFl(r, [await g1(clips[r.ci].url, r.s0 + (t - r.r0) * r.speed, look)])[0]); }
+            let by = {}; try { by = await ask({ mode: "text", duration: gdur, sheets: sheets.slice(0, 6), items: grp.map((e, i) => { const it = e.c.iss.cf.it; return { id: i + 1, t0: it.t0, t1: it.t1, text: it.text, from: it.from === "captions" ? "captions file" : it.from }; }) }); }
+            catch (e) { if (e.name === "AbortError") throw e; }
+            grp.forEach((e, i) => { const q = by[i + 1], vd = q && q.verdict; e.c.v.push(!e.fr ? null : vd === "different" || vd === "missing" ? true : vd === "shown" ? false : null); }); }), 3);
+        } catch (e) { if (e.name === "AbortError") throw e; } }
+      const cs = cfl.filter(c => c.iss.cf.k === "claudeShot");
+      for (const c of cs.filter(c => c.iss.cf.alt)){ /* no Claude verdict the first time: the frames against the moment they were found at */
+        const r = c.iss.cf.r; await runLocal(c, look => LOOK.pair({ t: [r.r0, r.r1], X: c.iss.cf.alt, F: { ci: r.ci, a: r.s0, r0: r.r0, sp: r.speed, H: !!((r.flipH && !r.flipBad) || r.mirror), V: !!(r.flipV && !r.flipBad) } }, look, c.f)); }
+      /* shot flags: per re-check a row of 3 golden frames beside the 3 source frames the file names, each row at other moments */
+      const cc = cs.filter(c => !c.iss.cf.alt);
+      if (cc.length && tcPass){ prog("Double-checking " + cc.length + " shot flag" + (cc.length === 1 ? "" : "s") + " with Claude (" + NRE + " looks each)");
+        try { const PS = [[0.25, 0.45, 0.7], [0.18, 0.55, 0.82], [0.3, 0.5, 0.75], [0.12, 0.4, 0.65], [0.22, 0.6, 0.88], [0.35, 0.52, 0.68]], rowsAll = [];
+          for (const c of cc){ const r = c.iss.cf.r;
+            for (let look = 1; look <= NRE; look++){ const ts = fcClear(PS[look - 1].map(x => lerp([r.r0, r.r1], x)), r, c.f.trans);
+              const gf = [], sf0 = []; for (const t of ts){ gf.push(await g1raw(v.gold.url, t, look)); sf0.push(fcFl(r, [await g1raw(clips[r.ci].url, r.s0 + (t - r.r0) * r.speed, look)])[0]); }
               const pl = fcPlaceTry(r, sf0, gf), mv = pl.txt ? { sf: pl.sf, zoom: null } : fcMatchView(sf0, gf);
-              c.view = pl.txt || (mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "");
-              rowsImg.push({ id: q + 1, gf, sf: mv.sf }); }
-            const sheets = [];
-            for (let p = 0; p < rowsImg.length; p += 3){
-              const part = rowsImg.slice(p, p + 3), all = part.flatMap(x => x.gf.concat(x.sf)).filter(Boolean), fw = Math.max(...all.map(c => c.width)), fh = Math.max(...all.map(c => c.height));
+              const poor = gf.filter(g => g && !dark(g) && !flat(g)).length < 2;   /* mostly poor frames: this look won't vote */
+              rowsAll.push({ c, look, gf, sf: mv.sf, poor, view: pl.txt || (mv.zoom ? "The F frames are shown cropped to a " + mv.zoom + "x zoom (the framing the golden edit appears to use), so compare the content, not the framing." : "") }); } }
+          /* 2 flags (12 rows) per request, up to 3 requests at a time */
+          const groups = []; for (let i = 0; i < cc.length; i += 2) groups.push(rowsAll.filter(x => cc.slice(i, i + 2).includes(x.c)));
+          await inBatches(groups.map(grp => async () => { const sheets = [];
+            for (let p = 0; p < grp.length; p += 3){
+              const part = grp.slice(p, p + 3), all = part.flatMap(x => x.gf.concat(x.sf)).filter(Boolean), fw = Math.max(...all.map(c => c.width)), fh = Math.max(...all.map(c => c.height));
               const cv = document.createElement("canvas"); cv.width = 70 + 6 * (fw + 6) + 24; cv.height = part.length * (fh + 34) + 8; const g = cv.getContext("2d");
               g.fillStyle = "#111"; g.fillRect(0, 0, cv.width, cv.height); g.font = "bold 15px sans-serif";
-              part.forEach((x, q) => { const y = 8 + q * (fh + 34);
-                g.fillStyle = "#ffd60a"; g.fillText("#" + x.id, 10, y + 20); g.fillStyle = "#9cf"; g.fillText("GOLDEN", 70, y + 16); g.fillText("FILE SAYS", 70 + 3 * (fw + 6) + 24, y + 16);
+              part.forEach((x, q) => { const y = 8 + q * (fh + 34), id = p + q + 1;
+                g.fillStyle = "#ffd60a"; g.fillText("#" + id, 10, y + 20); g.fillStyle = "#9cf"; g.fillText("GOLDEN", 70, y + 16); g.fillText("FILE SAYS", 70 + 3 * (fw + 6) + 24, y + 16);
                 const tag = (fr, x0, lab, col) => { if (!fr) return; g.drawImage(fr, x0, y + 22); g.strokeStyle = col; g.lineWidth = 3; g.strokeRect(x0 + 1.5, y + 23.5, fr.width - 3, fr.height - 3);
                   g.fillStyle = "rgba(0,0,0,.75)"; g.fillRect(x0 + 3, y + 25, 34, 20); g.fillStyle = col; g.font = "bold 14px sans-serif"; g.fillText(lab, x0 + 7, y + 40); g.font = "bold 15px sans-serif"; };
                 x.gf.forEach((fr, k) => tag(fr, 70 + k * (fw + 6), "G" + (k + 1), "#5be37a")); x.sf.forEach((fr, k) => tag(fr, 70 + 3 * (fw + 6) + 24 + k * (fw + 6), "F" + (k + 1), "#ffa23a")); });
               sheets.push(cv.toDataURL("image/jpeg", 0.85).split(",")[1]); }
-            const by = await ask({ duration: gdur, sheets, items: cc.map((c, q) => { const r = c.iss.cf.r; return { id: q + 1, kind: c.f.kind, t0: r.r0, t1: r.r1, clip: stem(clips[r.ci].name), s0: r.s0, s1: r.s1, speed: r.speed, found: fcPlain(r.found), view: c.view || "" }; }) });
-            cc.forEach((c, q) => { const x = by[q + 1], vd = x && x.verdict; c.v.push(vd === "mismatch" ? true : vd === "match" ? false : null); });
-          } catch (e) { if (e.name === "AbortError") throw e; cc.forEach(c => c.v.push(null)); } }
-      }
-      /* the outcome: 2 of 3 looks agree it's a problem -> reported; otherwise a note */
+            let by = {}; try { by = await ask({ duration: gdur, sheets, items: grp.map((x, q) => { const r = x.c.iss.cf.r; return { id: q + 1, kind: x.c.f.kind, t0: r.r0, t1: r.r1, clip: stem(clips[r.ci].name), s0: r.s0, s1: r.s1, speed: r.speed, found: fcPlain(r.found), view: x.view || "" }; }) }); }
+            catch (e) { if (e.name === "AbortError") throw e; }
+            grp.forEach((x, q) => { const y = by[q + 1], vd = y && y.verdict; x.c.v.push(x.poor ? null : vd === "mismatch" ? true : vd === "match" ? false : null); }); }), 3);
+        } catch (e) { if (e.name === "AbortError") throw e; } }
+      /* the outcome */
       let dropped = 0;
-      cfl.forEach(c => { const { f, iss } = c, yes = 1 + c.v.filter(x => x === true).length, what = iss.cf.what || "fresh frames at other moments";
-        if (yes >= 2){ iss.text += " (Confirmed on a second look with " + (iss.cf.k.startsWith("claude") ? "Claude reading other frames" : what) + ".)"; return; }
-        if (!c.v.some(x => x === false)){ iss.text += " (This couldn't be double-checked.)"; return; }
+      cfl.forEach(c => { const { f, iss } = c, { yes, no } = tally(c), voted = yes - 1 + no, what = iss.cf.what || "fresh frames at other moments", by = iss.cf.k.startsWith("claude") ? "Claude reading other frames" : what;
+        if (!voted){ iss.text += " (This couldn't be double-checked: the re-checks had no usable frames.)"; return; }
+        if (yes >= 4 || (no < 4 && yes > no)){ iss.text += " (Confirmed: " + yes + " of " + (voted + 1) + " looks agree, re-checked with " + by + ".)"; return; }
         dropped++; f.issues.splice(f.issues.indexOf(iss), 1);
         (iss.undo || []).forEach(([k, from, to]) => { if (f[k] && f[k][from] > 0){ f[k][from]--; f[k][to] = (f[k][to] || 0) + 1; } });
         if (iss.ref) iss.ref[iss.refKey || "ok"] = null;
-        f.notes.push("Flagged on the first look but not confirmed when re-checked with " + (iss.cf.k.startsWith("claude") ? "Claude reading other frames" : what) + ": " + iss.label.toLowerCase() + ". " + iss.text); });
+        f.notes.push("Flagged on the first look but not confirmed when re-checked with " + by + " (" + no + " of " + (voted + 1) + " looks found no problem): " + iss.label.toLowerCase() + ". " + iss.text); });
       if (dropped) warn.push(dropped + " flag" + (dropped === 1 ? "" : "s") + " from the first look didn't hold up when re-checked with fresh frames, so " + (dropped === 1 ? "it's" : "they're") + " listed in the notes instead");
     } catch (e) { if (e.name === "AbortError" || e.pw) throw e; console.error(e); warn.push("double-checking the flags stopped partway (" + (e.message || e) + "), so some flags weren't re-checked"); }
     files.forEach(f => { f.issues.forEach(iss => { delete iss.cf; delete iss.ref; delete iss.refKey; delete iss.undo; }); (f.fx || []).forEach(x => { delete x.cf; }); ((f.zoom || {}).list || []).forEach(it => { delete it.row; }); });
