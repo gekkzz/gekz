@@ -8,6 +8,16 @@ import crypto from "node:crypto";
 
 export const config = { maxDuration: 180 };   // seconds; a check usually takes well under a minute
 
+/* Claude can be briefly overloaded: a busy reply (429, 5xx, 529) or a dropped connection is tried again twice, after a short pause */
+async function claudeFetch(url, opts){
+  const waits = [2000, 6000];
+  for (let i = 0; ; i++){
+    try { const r = await fetch(url, opts); if (![429, 500, 502, 503, 504, 529].includes(r.status) || i >= waits.length) return r; }
+    catch (e) { if (i >= waits.length) throw e; }
+    await new Promise(ok => setTimeout(ok, waits[i]));
+  }
+}
+
 const MODEL = "claude-opus-5-5";
 const EFFORT = "medium";                      // "low" thinks less and costs less, "high" thinks more
 const PRICE_IN = 4, PRICE_OUT = 20;           // USD per million tokens for MODEL (update if prices change)
@@ -80,7 +90,7 @@ export default async function handler(req, res) {
   const started = Date.now();
   let api;
   try {
-    api = await fetch("https://api.anthropic.com/v1/messages", {
+    api = await claudeFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({

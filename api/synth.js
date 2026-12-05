@@ -11,6 +11,16 @@ import crypto from "node:crypto";
 
 export const config = { maxDuration: 300 };   // seconds; a retest plus its fact-check usually takes well under three minutes
 
+/* Claude can be briefly overloaded: a busy reply (429, 5xx, 529) or a dropped connection is tried again twice, after a short pause */
+async function claudeFetch(url, opts){
+  const waits = [2000, 6000];
+  for (let i = 0; ; i++){
+    try { const r = await fetch(url, opts); if (![429, 500, 502, 503, 504, 529].includes(r.status) || i >= waits.length) return r; }
+    catch (e) { if (i >= waits.length) throw e; }
+    await new Promise(ok => setTimeout(ok, waits[i]));
+  }
+}
+
 const MODEL = "claude-opus-5-5";
 const EFFORT = "medium";
 const PRICE_IN = 4, PRICE_OUT = 20;           // USD per million tokens for MODEL (update if prices change)
@@ -244,7 +254,7 @@ export default async function handler(req, res) {
   const started = Date.now();
   let api;
   try {
-    api = await fetch("https://api.anthropic.com/v1/messages", {
+    api = await claudeFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
@@ -283,7 +293,7 @@ export default async function handler(req, res) {
       const FC_SCHEMA = { type: "object", additionalProperties: false, required: ["new_prompt", "merged_prompt", "changes"],
         properties: { new_prompt: { type: "string" }, merged_prompt: { type: "string" }, changes: { type: "array", items: { type: "string" } } } };
       const ask = `Fact-check these prompts against the golden edit shown above (contact sheets, transcript, measurements, checked facts and text styles). For every claim (each caption and its wording, each technique such as a jump cut, punch-in, zoom, speed change, transition, music or voiceover, the order of events, the length and orientation), keep it only if the material supports it. Correct a wrong detail to what the golden edit shows; remove a claim nothing supports. Do not add new content, do not restyle or reorder what is right, keep the creator's voice${words ? ` and keep each prompt within ${words[0] ? `${words[0]}-${words[1]}` : `${words[1]} or fewer`} words` : ""}. Never add timestamps or clip numbers. If a prompt is empty, return it empty. In "changes", list each correction in a few plain words (empty if none).\n\n<new_prompt>\n${report.new_prompt || ""}\n</new_prompt>\n\n<merged_prompt>\n${report.merged_prompt || ""}\n</merged_prompt>`;
-      const r3 = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      const r3 = await claudeFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({ model: MODEL, max_tokens: 6000, output_config: { effort: "low", format: { type: "json_schema", schema: FC_SCHEMA } },
           system: "You fact-check a video-editing prompt against the finished video's frames and measurements. You only correct or remove; you never invent.",
           messages: [{ role: "user", content: content.concat([{ type: "text", text: "(The material above is what the prompts were written from. Your task now is only the fact-check below.)\n\n" + ask }]) }] }) });
@@ -300,7 +310,7 @@ export default async function handler(req, res) {
     for (const k of ["new_prompt", "merged_prompt"]){
       const t0 = report[k]; if (!t0 || countWords(t0) <= words[1]) continue;
       try {
-        const r2 = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        const r2 = await claudeFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
           body: JSON.stringify({ model: MODEL, max_tokens: 1200, output_config: { effort: "low" }, system: "You shorten a video-editing prompt to a word limit. Keep the creator's first-person voice, the orientation and length range, the subject, and the main editing techniques (generalized), then the on-screen text style and the takeaway if room is left. Never add anything new. Reply with the shortened prompt only.",
             messages: [{ role: "user", content: `Shorten to ${words[0] ? `between ${words[0]} and ${words[1]}` : `${words[1]} or fewer`} words:\n\n${t0}` }] }) });
         const d2 = await r2.json().catch(() => null); const out = d2 && (d2.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim();
@@ -314,7 +324,7 @@ export default async function handler(req, res) {
       const t0 = report[k]; if (!t0 || countWords(t0) >= words[0] - 1) continue;
       try {
         const reqs = (Array.isArray(report.requirements) ? report.requirements : []).slice(0, 60).map(x => "- " + String(x).slice(0, 300)).join("\n");
-        const r4 = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        const r4 = await claudeFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
           body: JSON.stringify({ model: MODEL, max_tokens: 1200, output_config: { effort: "low" }, system: "You lengthen a short video-editing prompt to a word range by adding the most useful details from a checklist of verified facts about the video. Keep the creator's first-person voice and everything already in the prompt. Add nothing that isn't in the checklist, and no timestamps or clip numbers. Reply with the prompt only.",
             messages: [{ role: "user", content: `Lengthen to between ${words[0]} and ${words[1]} words (aim for about ${words[1] - 2}).\n\nChecklist:\n${reqs || "(none)"}\n\nPrompt:\n${t0}` }] }) });
         const d4 = await r4.json().catch(() => null); const out = d4 && (d4.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim().replace(/^["']|["']$/g, "");

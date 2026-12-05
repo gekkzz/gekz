@@ -13,6 +13,16 @@ import crypto from "node:crypto";
 
 export const config = { maxDuration: 120 };
 
+/* Claude can be briefly overloaded: a busy reply (429, 5xx, 529) or a dropped connection is tried again twice, after a short pause */
+async function claudeFetch(url, opts){
+  const waits = [2000, 6000];
+  for (let i = 0; ; i++){
+    try { const r = await fetch(url, opts); if (![429, 500, 502, 503, 504, 529].includes(r.status) || i >= waits.length) return r; }
+    catch (e) { if (i >= waits.length) throw e; }
+    await new Promise(ok => setTimeout(ok, waits[i]));
+  }
+}
+
 const MODEL = "claude-opus-5-5";
 const EFFORT = "medium";
 const PRICE_IN = 4, PRICE_OUT = 20;           // USD per million tokens for MODEL (update if prices change)
@@ -47,7 +57,7 @@ const SYSTEM_TEXT = `You check on-screen text in a finished video (the golden ed
 You get contact sheets of frames from the golden edit. Each frame is labelled "#number" and was taken in the middle of the time that text should be on screen. In the text you get, for each number, the time and the words that should be visible.
 
 For each number decide:
-- "shown": that text is visible in the frame with the same words. Ignore capitalisation, punctuation, line breaks, emoji and small styling differences; obvious typos that are in the expected text too still count as the same.
+- "shown": that text is visible in the frame with the same words. Ignore capitalisation, punctuation, line breaks, emoji and small styling differences; obvious typos that are in the expected text too still count as the same. An emoji or symbol that is missing, drawn in another style, or looks like a different emoji never makes text "different"; neither do quotes, asterisks, repeated letters or punctuation ("painting!!" vs "painting!"), or text split across lines or shown in parts.
 - "different": there is on-screen text, but it clearly says something else (different words).
 - "missing": there is no on-screen text in the frame (apart from things that are part of the scene, like signs or labels on products).
 - "unclear": you can't tell (the frame is too blurry or the text is cut off).
@@ -96,7 +106,7 @@ export default async function handler(req, res) {
   const started = Date.now();
   let api;
   try {
-    api = await fetch("https://api.anthropic.com/v1/messages", {
+    api = await claudeFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({ model: MODEL, max_tokens: 8000, thinking: { type: "adaptive" },
