@@ -3940,7 +3940,11 @@ async function tsSourceMap(ctx){
   const aspect = fr.W / fr.H, warn = [];
   /* fingerprints: the golden edit, then each source clip (several at once) */
   prog("Matching to source clips: reading the golden edit…");
-  const G = await tsFingerprint(new Blob([goldBytes]), sig, aspect, 10, () => {});
+  /* the retrying reader: the browser's decoder sometimes stops partway through a big clip (4K phone footage, or a busy
+     computer); it reads again, and if it still stops early, how far it got is recorded so the rest isn't judged */
+  let partial = false;
+  const G = await tsFingerprintRetry(new Blob([goldBytes]), sig, aspect, 10, () => {});
+  if (G.cov){ partial = true; warn.push("this browser could only read the golden edit up to " + G.cov.toFixed(1) + " s of " + G.dur.toFixed(1) + " s, so later shots weren't matched (build again to retry)"); }
   const srcs = new Array(clips.length).fill(null), bytesOf = new Array(clips.length).fill(null), pct = new Array(clips.length).fill(0);
   const show = () => prog("Matching to source clips: reading " + clips.length + " clip" + (clips.length === 1 ? "" : "s") + "… " + Math.round(pct.reduce((a, b) => a + b, 0) / clips.length * 100) + "%");
   let next = 0; const pool = Math.max(1, Math.min(clips.length, (csTune && csTune.w) || 3));
@@ -3950,13 +3954,14 @@ async function tsSourceMap(ctx){
       try {
         const bytes = await tsBytes(c.url, sig, () => {}); tsCheck(sig);
         bytesOf[ci] = bytes.byteLength < 6e8 ? bytes : null;
-        srcs[ci] = await tsFingerprint(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });   /* very large files: 5 a second */
+        srcs[ci] = await tsFingerprintRetry(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });   /* very large files: 5 a second */
+        if (srcs[ci].cov){ partial = true; warn.push("this browser could only read " + stem(c.name) + " up to " + fcFmt(srcs[ci].cov) + " of " + fcFmt(srcs[ci].dur) + ", so shots from later in it weren't matched (build again to retry)"); }
       } catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + pjErrText(e) + ")"); }
       pct[ci] = 1; show();
     }
   }));
   if (!srcs.some(Boolean)) throw new Error("none of the source clips could be read in this browser" + (warn.length ? ": " + warn.join("; ") : ""));
-  let edlRows = null, xmlZooms = null, xmlTitles = null, listFrom = "", audioClips = [], grabFailed = false;
+  let edlRows = null, xmlZooms = null, xmlTitles = null, listFrom = "", audioClips = [], grabFailed = partial;   /* a partial read isn't kept: the next build reads again */
   const edl = ctx.edlText ? tsParseEDL(ctx.edlText, ctx.fps || 30) : null;
   if (edl && !edl.events.length) warn.push("the EDL had no edits the app could read");
   if (ctx.xmlText){ const x = tsParseXML(ctx.xmlText, ctx.hidden, ctx.fr && ctx.fr.dur);
@@ -3971,7 +3976,8 @@ async function tsSourceMap(ctx){
       edlRows.forEach(r => { if (trusted && r.status === "contradicted" && (Math.abs((r.sc0 || 100) - 100) >= 2 || r.kfT)){ r.status = "consistent"; r.why = "scaled in the edit, so trusted from the rest of the XML"; } });
       edlRows.trusted = trusted; if (trusted){ xmlZooms = x.zooms; xmlTitles = x.titles || []; }
       audioClips = x.audio || [];
-      if (!trusted) warn.push("the XML mostly doesn't match the golden edit (it may be from another version of the edit), so it was only used where frames confirm it");
+      if (!trusted) warn.push(partial ? "the XML couldn't be confirmed because some videos weren't read all the way through (see above), so it was only used where frames confirm it; build again to retry"
+        : "the XML mostly doesn't match the golden edit (it may be from another version of the edit), so it was only used where frames confirm it");
     } else warn.push("the XML had no footage edits the app could read" + (x.error ? " (" + x.error + ")" : ""));
   }
   if (!edlRows && edl && edl.events.length){ prog("Matching to source clips: checking the EDL against the golden edit…"); edlRows = tsEdlCheck(edl, G, srcs, clips); listFrom = "edl"; tsFixCameraTC(edlRows, G, srcs, clips, ctx.fps || 30); }
