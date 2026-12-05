@@ -9,7 +9,7 @@
 //   CHECK_PASSWORD     the password the page asks for before running a check or a retest
 import crypto from "node:crypto";
 
-export const config = { maxDuration: 240 };   // seconds; a retest usually takes well under two minutes
+export const config = { maxDuration: 300 };   // seconds; a retest plus its fact-check usually takes well under three minutes
 
 const MODEL = "claude-opus-5-5";
 const EFFORT = "medium";
@@ -31,6 +31,8 @@ You get:
 - ADDED SOUND (measured by comparing the edit's audio with the source clips' audio at the matched moments): sounds in the edit that are not in the source clips (added sound effects, music or voice), each with the labels a sound-recognition model gave it and their confidence; and stretches where the clips' own sound was muted.
 - AUDIO: a spectrogram image (top strip: loudness over time, shaded where speech was detected; below: frequencies 0 to 4 kHz over time) and a few loudness numbers, for deciding whether music is present.
 - PROJECT FILES (may be empty): facts from the editor's own project. CAPTIONS FILE lines are the exact wording of captions in the edit (use that wording exactly when the frames show them). MUSIC FILES only confirm that music or sound effects were added (never name the files). SOUND-ONLY CLIPS sit on a switched-off video track: they are heard (for example a voiceover over other footage) but never seen, so never ask for their picture. EFFECTS such as Dynamic Zoom mark shots with a gradual zoom or pan: describe it as a slow push-in or pull-back only when the frames agree.
+- CHECKED FACTS (may be empty): results of the app's EDL/XML Checker, already confirmed against the golden edit's own frames: which clip and moment each shot uses, its speed, measured zoom amounts, and on-screen text it read. Trust these over your own reading of small frames where they apply (but still never name clip numbers or timestamps in the prompt).
+- TEXT STYLES (may be empty): the look of each title from the editor's XML (colour, outline, weight, where it sits). Use these for how the text should look; the frames still decide whether and when it appears.
 - ORIGINAL PROMPT: the prompt currently on the task, which may be inaccurate or empty.
 - MULTI-TAKE NOTES (may be empty): a reviewer's notes on moments in the raw clips where the creator recorded several takes, often saying which takes are acceptable, preferred or not acceptable. They may mention clip numbers and times.
 - REVIEWER FEEDBACK (may be empty): comments on earlier versions of your prompts (shown as PREVIOUS PROMPTS), for example a caption or detail you hallucinated. Feedback is listed oldest first and all of it still applies.
@@ -182,6 +184,12 @@ export default async function handler(req, res) {
   const revise = body.mode === "revise";
   const words = body.words === "25" ? [0, 25] : body.words === "50" ? [25, 50] : null;
   const pj = body.project && typeof body.project === "object" ? body.project : null;
+  const ck = body.checked && typeof body.checked === "object" ? body.checked : null, styles = Array.isArray(body.textStyles) ? body.textStyles.slice(0, 40) : [];
+  const ckTxt = !ck ? "(none)" : [`from the ${cl(ck.from)} check:`,
+    ...(Array.isArray(ck.shots) ? ck.shots.slice(0, 80).map(x => `shot ${num(x.g0, 2)}-${num(x.g1, 2)} s: ${cl(x.clip)} ${num(x.s0, 2)}-${num(x.s1, 2)} s at ${num(x.speed, 2)}x`) : []),
+    ...(Array.isArray(ck.zooms) ? ck.zooms.slice(0, 40).map(x => `zoom ${num(x.g0, 2)}-${num(x.g1, 2)} s: measured ${(Array.isArray(x.zoom) ? x.zoom : []).map(z => num(z, 2) + "x").join(" to ")}`) : []),
+    ...(Array.isArray(ck.texts) ? ck.texts.slice(0, 40).map(x => `text ${num(x.g0, 2)}-${num(x.g1, 2)} s: "${String(x.text || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 160)}"`) : [])].join("\n");
+  const stTxt = styles.length ? styles.map(x => `"${String(x.text || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 160)}": ${cl(x.style)}`).join("\n") : "(none)";
   let pjTxt = "(none uploaded)";
   if (pj){ const c = Array.isArray(pj.captions) ? pj.captions.slice(0, 120) : [], m = Array.isArray(pj.music) ? pj.music.slice(0, 12) : [], h = Array.isArray(pj.hidden) ? pj.hidden.slice(0, 40) : [], e = Array.isArray(pj.effects) ? pj.effects.slice(0, 40) : [];
     pjTxt = [`captions file: ${c.length ? "\n" + c.map(x => `${num(x.t0, 2)}-${num(x.t1, 2)} s: "${String(x.text || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 200)}"`).join("\n") : "(none)"}`,
@@ -223,6 +231,8 @@ export default async function handler(req, res) {
     `<video>\nlength: ${num(v.duration)} s; size: ${parseInt(v.width) || "?"}x${parseInt(v.height) || "?"} (${(+v.height > +v.width) ? "vertical" : "horizontal"}); frames shown: ${parseInt(v.frames) || "?"}\n</video>\n\n`
     + `<shot_changes>\n${shotTxt}\n</shot_changes>\n\n<slow_zooms>\n${zoomTxt}\n</slow_zooms>\n\n<timeline>\n${tlTxt}\n</timeline>\n\n<source_map>\n${srcTxt}\n</source_map>\n\n<edl>\n${edlTxt}\n</edl>\n\n<editor_titles>\n${titleTxt}\n</editor_titles>\n\n<left_out_parts>\n${skipTxt}\n</left_out_parts>\n\n<added_sound>\n${addTxt}\n</added_sound>\n\n<transcript>\n${transcript}\n</transcript>\n\n<audio>\n${audioLines.join("\n")}\n</audio>\n\n`
     + `<project_files>\n${pjTxt}\n</project_files>\n\n`
+    + `<checked_facts>\n${ckTxt}\n</checked_facts>\n\n`
+    + `<text_styles>\n${stTxt}\n</text_styles>\n\n`
     + `<original_prompt>\n${prompt || "(empty)"}\n</original_prompt>\n\n`
     + `<multi_take_notes>\n${multi || "(empty)"}\n</multi_take_notes>\n\n`
     + (feedback.length
@@ -264,6 +274,25 @@ export default async function handler(req, res) {
   const text = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   const report = safeJSON(text);
   if (!report) return res.status(502).json({ error: "The model's reply could not be read.", meta });
+  /* fact-check: a second look at the same frames with only the finished prompts in front of it. Anything the golden edit
+     doesn't show (a caption word, a punch-in, a speed-up, an order) is corrected or removed; nothing new is added. */
+  if (body.factCheck !== false && (report.new_prompt || report.merged_prompt)){
+    try {
+      const FC_SCHEMA = { type: "object", additionalProperties: false, required: ["new_prompt", "merged_prompt", "changes"],
+        properties: { new_prompt: { type: "string" }, merged_prompt: { type: "string" }, changes: { type: "array", items: { type: "string" } } } };
+      const ask = `Fact-check these prompts against the golden edit shown above (contact sheets, transcript, measurements, checked facts and text styles). For every claim (each caption and its wording, each technique such as a jump cut, punch-in, zoom, speed change, transition, music or voiceover, the order of events, the length and orientation), keep it only if the material supports it. Correct a wrong detail to what the golden edit shows; remove a claim nothing supports. Do not add new content, do not restyle or reorder what is right, keep the creator's voice${words ? ` and keep each prompt within ${words[0] ? `${words[0]}-${words[1]}` : `${words[1]} or fewer`} words` : ""}. Never add timestamps or clip numbers. If a prompt is empty, return it empty. In "changes", list each correction in a few plain words (empty if none).\n\n<new_prompt>\n${report.new_prompt || ""}\n</new_prompt>\n\n<merged_prompt>\n${report.merged_prompt || ""}\n</merged_prompt>`;
+      const r3 = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify({ model: MODEL, max_tokens: 6000, output_config: { effort: "low", format: { type: "json_schema", schema: FC_SCHEMA } },
+          system: "You fact-check a video-editing prompt against the finished video's frames and measurements. You only correct or remove; you never invent.",
+          messages: [{ role: "user", content: content.concat([{ type: "text", text: "(The material above is what the prompts were written from. Your task now is only the fact-check below.)\n\n" + ask }]) }] }) });
+      const d3 = await r3.json().catch(() => null), t3 = d3 && (d3.content || []).filter(b => b.type === "text").map(b => b.text).join(""), fc = r3.ok ? safeJSON(t3) : null;
+      if (fc && typeof fc.new_prompt === "string" && fc.new_prompt.trim()){
+        report.new_prompt = fc.new_prompt.trim(); if (report.merged_prompt && typeof fc.merged_prompt === "string" && fc.merged_prompt.trim()) report.merged_prompt = fc.merged_prompt.trim();
+        report.fact_check = Array.isArray(fc.changes) ? fc.changes.slice(0, 20).map(x => String(x).slice(0, 300)) : []; }
+      const u3 = (d3 && d3.usage) || {}; meta.input_tokens += u3.input_tokens || 0; meta.output_tokens += u3.output_tokens || 0; meta.cost_usd += ((u3.input_tokens || 0) * PRICE_IN + (u3.output_tokens || 0) * PRICE_OUT) / 1e6;
+      meta.fact_check = !!fc;
+    } catch (_) { meta.fact_check = false; }
+  }
   /* a prompt over the word limit gets one quick, text-only tightening pass (no images, so it's cheap) */
   if (words){
     for (const k of ["new_prompt", "merged_prompt"]){

@@ -29,16 +29,20 @@ How to judge each moment:
 - "not_a_cut": natural motion (blur continues on both sides, a hand moving quickly through frame, a whip pan or shake), exposure or white-balance shifts, focus hunting, lights or flash, or compression shimmer in a nearly still shot where nothing actually moves. When unsure between not_a_cut and probable_cut, look at whether the positions of objects are consistent across the bar.
 - An irregular keyframe supports a cut only when the frames also show a jump. Encoders also start or restart their keyframe rhythm at odd spots.
 - A sudden audio level change exactly at the moment supports a cut; steady audio does not rule one out.
+- An AUDIO DROPOUT at the moment (exact digital silence for 30 ms or more in the middle of sound, marked "audio gap here") strongly supports a cut: microphones never record exact silence, but cutting or pasting in an editor leaves it. It still needs the frames to agree.
 
 File signs:
 - Camera originals (for example iPhone) usually carry make and model tags, handler names like "Core Media Video", and slightly variable frame timing.
 - Re-exports usually lack camera tags and carry an encoder or editor tag (Lavf or Lavc means ffmpeg; also DaVinci Resolve, Premiere, Final Cut, CapCut, InShot), have perfectly constant timing, and often a reduced resolution.
 - Audio: only COMPLETELY silent audio (no sound at all for the whole clip, marked "completely silent: yes") is a warning sign, since a microphone always picks something up. Quiet or near-silent audio with any sound in it is normal and points toward raw footage; never treat quiet audio as a sign of editing.
+- SAVED BY names the app that last wrote the file, when the file details show one. It explains a "likely_raw" (not a camera original) but is never proof of editing on its own.
+- AUDIO DROPOUTS elsewhere in the clip (not at a flagged moment) are worth a mention in file_notes; on their own they do not make a clip edited.
+- REPEATED FRAMES: when a large share of frames repeat the one before in a regular pattern while the picture is moving, the clip was slowed down or frame-rate converted in an editor (camera slow motion records real frames, not repeats). That is a speed edit: at least "possibly_edited", and "pre_edited" when the pattern is strong and regular across the clip. A small, irregular share is normal for phone recordings.
 - A re-encode, a format conversion or a crop on its own is common and harmless (people convert files to upload them), so it is not a sign of editing by itself; cuts are the proof.
 
 Overall verdict for the clip:
 - "pre_edited": at least one clear cut.
-- "possibly_edited": probable cuts only, or a re-export whose audio is completely silent, without a confirmed cut.
+- "possibly_edited": probable cuts only, a re-export whose audio is completely silent, or a regular repeated-frame pattern (a slowed-down export), without a confirmed cut.
 - "likely_raw": no cuts found and nothing else stands out, but the file is not a camera original (for example re-encoded or converted) or the frames were not all scanned. Quiet audio with any sound in it does not lower this.
 - "raw": camera-original file details and no cuts in a full frame scan.
 - "unsure": not enough to judge.
@@ -81,16 +85,19 @@ export default async function handler(req, res) {
     `container brand: ${clip(info.brand, 8)}; video codec: ${clip(info.fourcc, 8)} (${clip(info.compressor, 40) || "no compressor name"}); decoder string: ${clip(info.codec, 40) || "none"}`,
     `size: ${parseInt(info.width) || "?"}x${parseInt(info.height) || "?"}, display rotation ${parseInt(info.rotation) || 0}°; duration ${num(info.duration)} s; ${parseInt(info.frames) || "?"} frames, ${num(info.fps, 2)} fps; frame timing: ${clip(info.timing, 20)}`,
     `track handler names: ${(info.handlers || []).slice(0, 8).map(h => clip(h, 60)).join(", ") || "(none)"}`,
+    `saved by: ${body.app ? clip(body.app, 80) : "(no app named in the file details)"}`,
     `metadata tags:\n${tags}`,
     `keyframes: ${parseInt(info.keyframes) || 0}; irregular keyframe positions (s): ${(info.irregularKeys || []).slice(0, 40).map(t => num(t, 2)).join(", ") || "none"}`,
     `audio: ${audio.note ? clip(audio.note, 120) : `completely silent: ${audio.silent ? "yes (no sound at all)" : "no (there is sound)"}; median ${num(audio.medianDb)} dBFS, loudest moment ${num(audio.peakDb)} dBFS`}`,
+    `audio dropouts (exact silence in the middle of sound): ${Array.isArray(audio.dropouts) && audio.dropouts.length ? audio.dropouts.slice(0, 20).map(g => `${num(g.t, 2)} s (${Math.round((+g.len || 0) * 1000)} ms)`).join(", ") : "none"}`,
+    `repeated frames: ${body.retime && typeof body.retime === "object" ? `${Math.round((+body.retime.share || 0) * 100)}% of frames repeat the one before; ${(+body.retime.regular || 0) >= 0.6 && body.retime.every ? `regular pattern, every ${parseInt(body.retime.every)} frames` : "no regular pattern"}` : "none to speak of"}`,
     body.quick ? `frames scanned: keyframes only (quick scan of a long clip), so cuts were NOT checked frame by frame; judge from the file details, keyframe rhythm and still stretches, and say in the summary that a full scan would be needed to rule out cuts if the file details look re-exported`
       : body.decoded ? `frames scanned: all; typical change between frames ${num(body.motionMedian)}` : `frames NOT scanned (${clip(body.reason, 120)}); judge from the file details and keyframes`
   ].join("\n");
   const stills = (Array.isArray(body.stills) ? body.stills : []).slice(0, 20);
   const stillTxt = stills.length ? stills.map(m => `${num(m.start)} s to ${num(m.end)} s (${num(m.end - m.start)} s frozen)`).join("\n") + (body.longClip ? "\n(this is a long-form clip, so these are flagged)" : "") : "(none)";
   const list = moments.length
-    ? moments.map(m => `#${parseInt(m.id)} at ${num(m.t, 2)} s: ${clip(m.kind, 60)}; change ${num(m.change)} vs ${num(m.base)} around it; audio ${num(m.aBefore) ?? "?"} -> ${num(m.aAfter) ?? "?"} dBFS`).join("\n")
+    ? moments.map(m => `#${parseInt(m.id)} at ${num(m.t, 2)} s: ${clip(m.kind, 60)}; change ${num(m.change)} vs ${num(m.base)} around it; audio ${num(m.aBefore) ?? "?"} -> ${num(m.aAfter) ?? "?"} dBFS${m.aGap ? "; audio gap here" : ""}`).join("\n")
     : "(none: the scan found no moments worth checking)";
 
   const content = [];
