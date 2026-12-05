@@ -564,7 +564,8 @@ td.id{width:64px}
   <span class="tmeta" id="tpos"></span>
   <label>Search <input id="taskSearch" type="search" placeholder="Task ID or category" autocomplete="off" spellcheck="false" aria-label="Search tasks"></label>
   <span class="tmeta" id="tfound"></span>
-  <button class="btn manreset" id="manReset" type="button" hidden title="Clear everything in the Manual task (videos, prompt, notes, EDL / XML, retest results) to start a new one">Reset</button>
+  <button class="btn manreset" id="manReset" type="button" hidden title="Clear everything in the Manual task (videos, prompt, notes, EDL / XML, retest results) to start a new one">Reset Task</button>
+  <button class="btn manreset" id="clearCache" type="button" title="Remove what this app has saved in this browser: the loaded CSV, its notes and scores, prompt builds, check results and saved video pieces (layout settings stay)">Clear Cache</button>
   <span class="tmeta" id="tmeta" hidden></span>
   <span class="tmeta saveind" id="saveInd" aria-live="polite"></span>
   <div class="tright">
@@ -6084,7 +6085,7 @@ function snapshot(){
 const fmtWhen = ms => new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const fmtClock = ms => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function saveNow(){
-  clearTimeout(saveTimer); saveTimer = null;
+  clearTimeout(saveTimer); saveTimer = null; if (window.__rrClearing) return;
   if (!sheet || !saveKey) return;
   const snap = snapshot(), ind = $("saveInd");
   if (!Object.keys(snap).length){ lsDel(saveKey); ind.textContent = ""; ind.classList.remove("err"); return; }
@@ -6422,7 +6423,23 @@ function vposTrack(player, host, t, key){
     if (v.readyState >= 1) go(); else v.addEventListener("loadedmetadata", go, { once: true });   /* a timestamp click that follows still wins */
   }
 }
-window.addEventListener("beforeunload", vposFlush);
+window.addEventListener("beforeunload", () => { if (!window.__rrClearing) vposFlush(); });
+
+/* Clear Cache: everything this app keeps in this browser about sheets and tasks (the remembered CSV, autosaved notes and
+   scores, last task, video positions, flags, prompt builds, MEGA folder listings and the saved video pieces). Settings
+   such as layouts, the open tab and the word count stay. The page reloads empty afterwards. */
+$("clearCache").addEventListener("click", async () => {
+  if (!confirm("Clear the app's saved data in this browser?\n\nThis removes the loaded CSV and its saved notes and scores, prompt builds, check results, video positions, folder listings and downloaded video pieces. Your layout settings stay.\n\nThe page reloads empty; you can load a CSV again afterwards.")) return;
+  window.__rrClearing = true; clearTimeout(saveTimer);
+  try { if (tsBusy && tsCtl) tsCtl.abort(); } catch (_) {}
+  try { const ks = []; for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if (k && (k.startsWith(SAVE_PREFIX) || [LAST_KEY, VPOS_KEY, FLAG_STORE, TS_STORE].includes(k))) ks.push(k); } ks.forEach(k => localStorage.removeItem(k)); } catch (_) {}
+  await kvDo("readwrite", st => { st.clear(); });                        /* the remembered CSV and MEGA listings */
+  await new Promise(res => { try { const r = indexedDB.open("rr-video", 1);   /* downloaded video pieces (the player tolerates them vanishing) */
+    r.onupgradeneeded = () => { const d = r.result; ["b", "m"].forEach(n => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n); }); };
+    r.onsuccess = () => { const db = r.result; try { const tx = db.transaction(["b", "m"], "readwrite"); tx.objectStore("b").clear(); tx.objectStore("m").clear(); tx.oncomplete = tx.onerror = tx.onabort = () => { db.close(); res(); }; } catch (_) { db.close(); res(); } };
+    r.onerror = r.onblocked = () => res(); } catch (_) { res(); } });
+  location.reload();
+});
 
 /* ---------- name the video format when a clip won't show (reads the file's first bytes / its index) ---------- */
 const PRORES = { apco: "ProRes 422 Proxy", apcs: "ProRes 422 LT", apcn: "ProRes 422", apch: "ProRes 422 HQ", ap4h: "ProRes 4444", ap4x: "ProRes 4444 XQ" };
