@@ -3535,13 +3535,16 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
   if (!good.length || good.length < 0.5 * checkable.length) return;              /* an EDL the golden edit mostly contradicts (another version of the edit) gives no hints */
   const okRow = r => r.status === "confirmed" || r.status === "consistent";
   let v = null, w = 0, h = 0, failed = 0, tried = 0;
-  const drop = () => { if (v){ v.removeAttribute("src"); v.load(); v = null; } };
-  const grab = async t => {                                                      /* four frames around the edit point, laid out like the scan's strips */
-    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.playsInline = true; v.src = url;
-             await tsWait(v, "loadedmetadata", 25000, sig); const k = 180 / v.videoWidth; w = 180; h = Math.round(v.videoHeight * k); }
-    const c = document.createElement("canvas"); c.width = 4 * w + 12; c.height = h; const g = c.getContext("2d");
+  const drop = () => { if (v && v.removeAttribute){ v.removeAttribute("src"); v.load(); } v = null; };
+  /* four frames around the edit point, laid out like the scan's strips. Read with the EDL/XML Checker's frame reader,
+     which keeps working in a background tab, re-reads stale or blank frames and waits for the picture to be painted. */
+  const grab = async t => {
+    if (!v){ v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = url;
+             await tsWait(v, "loadedmetadata", 25000, sig); const k = 180 / v.videoWidth; w = 180; h = Math.round(v.videoHeight * k); drop(); v = { ok: true }; }
     const at = [-1.5, -0.5, 0.5, 1.5], xs = [0, w, 2 * w + 12, 3 * w + 12];
-    for (let i = 0; i < 4; i++){ v.currentTime = Math.max(0, Math.min(v.duration - 0.02, t + at[i] / fps)); await tsWait(v, "seeked", 12000, sig); g.drawImage(v, xs[i], 0, w, h); }
+    const fr = await fcGrab(url, at.map(a => Math.max(0, t + a / fps)), w, h, sig); if (fr.some(x => !x)) throw new Error("no frame");
+    const c = document.createElement("canvas"); c.width = 4 * w + 12; c.height = h; const g = c.getContext("2d");
+    fr.forEach((x, i) => g.drawImage(x, xs[i], 0, w, h));
     return { img: c, thumb: { w: c.width, h } };
   };
   let giveUp = false;
@@ -3553,7 +3556,7 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
       try { return await grab(t); }
       catch (e) { if (e.name === "AbortError") throw e; drop(); }
     }
-    giveUp = true; failed++; return null;                                        /* once it can't get frames, don't keep waiting on every cut */
+    failed++; if (failed >= 3) giveUp = true; return null;                       /* after three misses, stop waiting on the rest */
   };
   try {
     for (const s of shotList){
