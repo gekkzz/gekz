@@ -226,6 +226,7 @@ td.c-view{display:none}
 .fcfb button{font:inherit;font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid #3a3e44;background:#2a2d31;color:#c9ccd1;cursor:pointer;opacity:.7}
 .fcfb button.on{opacity:1;color:#fff}.fcfb button.on[data-fb="false"]{background:#6b5a12;border-color:#a88b1c}.fcfb button.on[data-fb="real"]{background:var(--fail);border-color:#b23a3b}
 .fcbundle{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 4px}
+.fcexl{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
 .csmom img{grid-column:1/-1;max-width:100%;width:440px;border-radius:6px;display:block}
 .csmom .cslink{justify-self:start}   /* time ranges use the rubric's .chip look */
 .cstag{font-size:12px;font-weight:600;margin-right:6px}
@@ -651,7 +652,7 @@ td.id{width:64px}
         <input id="tsFb" class="tsfb" type="text" hidden placeholder="Feedback for the next rebuild, e.g. the second caption is wrong" aria-label="Feedback for the next rebuild">
       </div>
       <div class="tswc" role="group" aria-label="Prompt word count">
-        <div class="tswcb"><button class="btn" type="button" data-wc="25" aria-pressed="false">25 or less</button><button class="btn" type="button" data-wc="50" aria-pressed="false">25 - 50</button><button class="btn on" type="button" data-wc="uncapped" aria-pressed="true">Uncapped</button></div>
+        <div class="tswcb"><button class="btn" type="button" data-wc="25" aria-pressed="false">25 or less</button><button class="btn" type="button" data-wc="50" aria-pressed="false">50 or less</button><button class="btn on" type="button" data-wc="uncapped" aria-pressed="true">Uncapped</button></div>
         <span class="tsstat">Word count of the prompt that gets built</span>
       </div>
       <form id="tsPw" class="tcpw tspw" hidden><label for="tsPwIn">Check password</label><input id="tsPwIn" type="password" autocomplete="current-password"><button class="btn o-cyan" type="submit" id="tsPwGo">Build Prompt</button></form>
@@ -1595,7 +1596,7 @@ function addClip(blob, name, t){
   const url = typeof blob === "string" ? blob : URL.createObjectURL(blob), host = document.createElement("div");
   host.hidden = true; $("clipStage").appendChild(host);
   const player = makePlayer(host, url, name, clipLabel(stem(name)));
-  v.clips.push({ name, url, host, player, size: typeof blob === "string" ? 0 : blob.size });
+  v.clips.push({ name, url, host, player, size: typeof blob === "string" ? 0 : blob.size, blob: typeof blob === "string" ? null : blob });
   vposTrack(player, host, t, "clip:" + name);
   v.clips.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
   if (!v.active || !v.clips.includes(v.active)) v.active = v.clips[0] || null;
@@ -1607,7 +1608,7 @@ function setSingle(k, blob, name, t){
   const url = typeof blob === "string" ? blob : URL.createObjectURL(blob), host = document.createElement("div");
   host.className = "vhost"; host.innerHTML = '<div class="vname"></div><div></div>'; host.firstChild.textContent = name;
   $(STAGE[k]).appendChild(host);
-  v[k] = { name, url, host, player: makePlayer(host.lastChild, url, name) };
+  v[k] = { name, url, host, player: makePlayer(host.lastChild, url, name), blob: typeof blob === "string" ? null : blob };
   vposTrack(v[k].player, host, t, k + ":" + name);
   const mine = t === (cur || NOTASK);
   host.hidden = !mine; if (mine) $(EMPTY[k]).hidden = true;
@@ -5936,7 +5937,8 @@ function fcRender(){
       + fcNotesHtml(f.notes) + "</div>";
   };
   let h = R.files.map(card).join("");
-  h = '<div class="fcbundle"><button class="btn" type="button" id="fcBundle" title="Save a small zip with this check: the EDL / XML / project files, the results and frames of each flagged moment (no video)">Download Report Bundle</button><span class="tsstat" id="fcBundleTip"></span></div>' + h;
+  h = '<div class="fcbundle"><button class="btn" type="button" id="fcBundle" title="Save a small zip with this check: the EDL / XML / project files, the results and frames of each flagged moment (no video)">Download Report Bundle</button><label class="tsstat fcexl"><input type="checkbox" id="fcBundleVid"' + (fcBundleVid ? " checked" : "") + '> Include video excerpts</label>'
+    + '<button class="btn" type="button" id="fcFull" title="Save the golden edit and the clips the flags involve at full quality, cut into pieces under 400 MB to attach">Download Full Files (in pieces)</button><span class="tsstat" id="fcBundleTip"></span></div>' + h;
   if (R.edlAudioOnly){ const A = R.edlAudioOnly, t = A.tracks;
     h += '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge pre_edited">No video</span></div><ul class="fcfacts">'
       + li("bad", "The EDL lists only sound: " + A.n + " audio edit" + (A.n === 1 ? "" : "s") + " (track" + (t.length === 1 ? " " + t[0] : "s " + t[0] + "\u2013" + t[t.length - 1]) + ") and no video edits, so the shots can't be checked from it.")
@@ -5957,6 +5959,8 @@ $("fcOut").addEventListener("click", e => {
   const fb = e.target.closest(".fcfb button"); if (fb){ const w = fb.parentElement, R = cur && cur.fcRes, x = R && R.files[+w.dataset.f] && R.files[+w.dataset.f].issues[+w.dataset.k]; if (!x) return;
     x.fb = x.fb === fb.dataset.fb ? null : fb.dataset.fb; w.querySelectorAll("button").forEach(q => q.classList.toggle("on", q.dataset.fb === x.fb)); return; }
   if (e.target.closest("#fcBundle")){ fcBundle(); return; }
+  if (e.target.closest("#fcFull")){ fcFullFiles(); return; }
+  const cb = e.target.closest("#fcBundleVid"); if (cb){ fcBundleVid = cb.checked; try { localStorage.setItem("rr_bundle_vid", fcBundleVid ? "1" : "0"); } catch (_) {} return; }
   const b = e.target.closest(".fclink"); if (!b) return; const g = V().gold; if (g) g.player.seekTo(+b.dataset.t, true, b.dataset.end ? +b.dataset.end : null); });
 
 /* ---------- Report bundle: one small zip to send for review instead of the videos ----------
@@ -5973,6 +5977,60 @@ function zipStore(files){                                  /* files: [{ name, da
   const cdSize = cd.reduce((a, b) => a + b.byteLength, 0), end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cdSize, true); end.setUint32(16, off, true);
   return new Blob([...parts, ...cd, end.buffer], { type: "application/zip" });
 }
+let fcBundleVid = true; try { fcBundleVid = localStorage.getItem("rr_bundle_vid") !== "0"; } catch (_) {}
+/* a short excerpt of a video, recorded while it plays (picture at 480 px and its sound): played at "rate" so a sped-up
+   or slowed shot plays as the edit has it. Returns WebM bytes, or null if the browser can't record. */
+async function fcExcerpt(url, t0, t1, rate = 1, bps = 1.2e6){
+  if (!(t1 > t0) || typeof MediaRecorder === "undefined") return null;
+  const v = document.createElement("video"); v.src = url; v.preload = "auto"; v.playsInline = true; let actx = null;
+  try {
+    await new Promise((ok, no) => { v.onloadedmetadata = ok; v.onerror = () => no(new Error("can't open")); setTimeout(() => no(new Error("timeout")), 20000); });
+    const W = 480, H = Math.max(2, Math.round(W * v.videoHeight / v.videoWidth / 2) * 2), cv = document.createElement("canvas"); cv.width = v.videoWidth >= v.videoHeight ? W : Math.round(W * v.videoWidth / v.videoHeight / 2) * 2; cv.height = v.videoWidth >= v.videoHeight ? H : W;
+    const g = cv.getContext("2d");
+    v.currentTime = t0; await new Promise(ok => { v.onseeked = ok; setTimeout(ok, 8000); });
+    const tracks = [...cv.captureStream(30).getVideoTracks()];
+    try { actx = new AudioContext(); const src = actx.createMediaElementSource(v), dest = actx.createMediaStreamDestination(); src.connect(dest); tracks.push(...dest.stream.getAudioTracks()); if (actx.state === "suspended") await actx.resume(); } catch (_) { v.muted = true; }
+    const mime = ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp8", "video/webm"].find(m => MediaRecorder.isTypeSupported(m)); if (!mime) return null;
+    const rec = new MediaRecorder(new MediaStream(tracks), { mimeType: mime, videoBitsPerSecond: bps, audioBitsPerSecond: 64000 }), parts = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+    const done = new Promise(ok => { rec.onstop = ok; });
+    g.drawImage(v, 0, 0, cv.width, cv.height); rec.start(250); v.playbackRate = rate; await v.play();
+    const end = Date.now() + ((t1 - t0) / rate + 6) * 1000;
+    while (v.currentTime < t1 && !v.ended && Date.now() < end){ g.drawImage(v, 0, 0, cv.width, cv.height); await fcSleep(33); }
+    v.pause(); g.drawImage(v, 0, 0, cv.width, cv.height); rec.stop(); await done;
+    return new Uint8Array(await new Blob(parts, { type: "video/webm" }).arrayBuffer());
+  } catch (_) { return null; }
+  finally { try { v.pause(); v.removeAttribute("src"); v.load(); } catch (_) {} if (actx) actx.close().catch(() => {}); }
+}
+/* full files in pieces: the golden edit and the clips the flags involve, at full quality, each cut into pieces under the
+   400 MB attachment limit, with a list of pieces and their SHA-256 checksums so they can be joined and verified. Written
+   into a folder you choose (or downloaded one by one where the browser can't do that). */
+async function fcFullFiles(){
+  const R = cur && cur.fcRes, task = cur, say = m => { const t = $("fcBundleTip"); if (t) t.textContent = m; }; if (!R) return;
+  const vids = task.vids || {}, clips = vids.clips || [], PART = 380 * 1024 * 1024, want = [];
+  if (vids.gold) want.push(vids.gold);
+  const flagged = new Set(); R.files.forEach(f => f.issues.forEach(x => (f.rows || []).filter(q => q.ci >= 0 && q.r1 > x.t - 2 && q.r0 < x.t + 2).forEach(q => flagged.add(q.ci))));
+  (flagged.size ? [...flagged].map(i => clips[i]) : clips).filter(Boolean).forEach(c => { if (!want.includes(c)) want.push(c); });
+  if (!want.length){ say("No videos are loaded for this task."); return; }
+  let dir = null; if (window.showDirectoryPicker){ try { dir = await showDirectoryPicker({ mode: "readwrite" }); } catch (e) { if (e.name === "AbortError"){ say(""); return; } } }
+  const write = async (name, blob) => { if (dir){ const fh = await dir.getFileHandle(name, { create: true }), w = await fh.createWritable(); await w.write(blob); await w.close(); return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 120000); await fcSleep(600); };
+  const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+  const lines = ["Full files for " + (task.manual ? "the Manual task" : (task.key || "task")) + ", " + new Date().toLocaleString(), "Each file over 380 MB is cut into numbered pieces; join them in order to rebuild it.", ""];
+  try {
+    for (const [k, v] of want.entries()){
+      let size = v.blob ? v.blob.size : 0;
+      if (!size){ const r = await fetch(v.url, { headers: { Range: "bytes=0-0" } }); const cr = r.headers.get("content-range"); size = cr ? +cr.split("/")[1] : +(r.headers.get("content-length") || 0); }
+      const part = async (a, b) => v.blob ? v.blob.slice(a, b) : await (await fetch(v.url, { headers: { Range: "bytes=" + a + "-" + (b - 1) } })).blob();
+      const n = Math.max(1, Math.ceil(size / PART)), base = v.name.replace(/[\\/:*?"<>|]+/g, "_");
+      lines.push(v.name + ": " + size + " bytes" + (n > 1 ? ", " + n + " pieces" : ""));
+      for (let i = 0; i < n; i++){ say("Saving " + (k + 1) + " of " + want.length + ": " + stem(v.name) + (n > 1 ? " (piece " + (i + 1) + " of " + n + ")" : "") + "…");
+        const b = await part(i * PART, Math.min(size, (i + 1) * PART)), nm = n > 1 ? base + ".part" + (i + 1) : base;
+        const sha = hex(await crypto.subtle.digest("SHA-256", await b.arrayBuffer())); await write(nm, b); lines.push("  " + nm + "  " + b.size + " bytes  sha256 " + sha); } }
+    await write("pieces.txt", new Blob([lines.join("\n") + "\n"], { type: "text/plain" }));
+    say("Saved " + want.length + " file" + (want.length === 1 ? "" : "s") + (dir ? " to the folder you chose" : "") + ". Attach the pieces and pieces.txt.");
+  } catch (e) { say("Couldn't save the full files: " + (e.message || e)); }
+}
 async function fcBundle(){
   const R = cur && cur.fcRes, tip = $("fcBundleTip"), task = cur; if (!R || !tip) return;
   const say = m => { const t = $("fcBundleTip"); if (t) t.textContent = m; }; say("Putting the bundle together…");
@@ -5988,8 +6046,10 @@ async function fcBundle(){
     const ac = new AbortController();
     try { const t = await tsEdlText(task, ac.signal); if (t) out.push({ name: "files/edit.edl", data: enc.encode(t) }); } catch (_) {}
     try { const t = await tsXmlText(task, ac.signal); if (t) out.push({ name: "files/edit." + (/<fcpxml/i.test(t) ? "fcpxml" : "xml"), data: enc.encode(t) }); } catch (_) {}
-    for (const f of (task.projUpload ? task.projUpload.files : [])){ const nm = f.path || f.file.name; if (/\.(mp4|mov|m4v|mxf|avi|mkv|wav|mp3|m4a|aac|aif|aiff|flac|ogg|caf)$/i.test(nm) || f.file.size > 25e6) continue;
-      try { out.push({ name: "files/project/" + nm.replace(/^\/+/, ""), data: new Uint8Array(await f.file.arrayBuffer()) }); } catch (_) {} }
+    /* the project's small files only (the project file, captions, notes, EDL / XML), also from inside a zip: never its videos or music */
+    try { const src = task.projUpload ? { files: task.projUpload.files } : sc(task.n, "proj").trim() ? { mega: sc(task.n, "proj").trim() } : null;
+      for (const en of src ? await pjEntries(src, ac.signal) : []){ if (!/\.(drp|drt|prproj|fcpxml|xml|edl|srt|vtt|txt|md)$/i.test(en.name) || en.size > 25e6) continue;
+        try { out.push({ name: "files/project/" + en.path.replace(/^\/+/, ""), data: new Uint8Array(await en.get()) }); } catch (_) {} } } catch (_) {}
     /* frames of each flagged moment: golden edit | the source frame the file names */
     const vids = task.vids || {}, gold = vids.gold, clips = vids.clips || []; let k = 0;
     for (const f of R.files) for (const x of f.issues){ k++; say("Grabbing frames for flag " + k + "…");
@@ -6000,6 +6060,20 @@ async function fcBundle(){
         if (c){ q.fillText("FILE SAYS " + stem(clips[r.ci].name) + " " + fcFmt(r.s0 + (t - r.r0) * r.speed), g.width + 16, 17); q.drawImage(c, g.width + 12, 26); }
         const blob = await new Promise(res => cv.toBlob(res, "image/jpeg", 0.85)); if (blob) out.push({ name: "frames/" + f.kind + "_flag" + k + "_" + fcFmt(t).replace(/[:.]/g, "-") + ".jpg", data: new Uint8Array(await blob.arrayBuffer()) });
       } catch (_) {} }
+    /* short video excerpts (with sound) of each flag: the golden edit around it, and the source as the file names it at the
+       file's speed; plus a small copy of the whole golden edit when it's short. Kept under about 25 MB in all. */
+    if (fcBundleVid && gold){ const CAP = 25e6, used = () => out.reduce((a, f) => a + f.data.length, 0); let n = 0;
+      const flags = R.files.flatMap(f => f.issues.map(x => ({ f, x })));
+      for (const { f, x } of flags){ n++; if (used() > CAP * 0.8) break;
+        const a0 = Math.max(0, x.t - 2), a1 = Math.min(R.gdur || x.t + 2, x.t + 2), tag = f.kind + "_flag" + n + "_" + fcFmt(x.t).replace(/[:.]/g, "-");
+        say("Recording excerpts for flag " + n + " of " + flags.length + "… (keep this tab open)");
+        const g = await fcExcerpt(gold.url, a0, a1, 1); if (g) out.push({ name: "excerpts/" + tag + "_golden.webm", data: g });
+        for (const r of (f.rows || []).filter(q => q.ci >= 0 && clips[q.ci] && q.r1 > a0 && q.r0 < a1).slice(0, 2)){ if (r.reversed || !(r.speed > 0.06 && r.speed <= 16)) continue;
+          const b0 = Math.max(a0, r.r0), b1 = Math.min(a1, r.r1); if (b1 - b0 < 0.2) continue;
+          const c = await fcExcerpt(clips[r.ci].url, Math.max(0, r.s0 + (b0 - r.r0) * r.speed - r.speed), r.s0 + (b1 - r.r0) * r.speed + r.speed, r.speed);   /* a second of the source either side, for context */
+          if (c) out.push({ name: "excerpts/" + tag + "_file-says_" + stem(clips[r.ci].name).replace(/\W+/g, "_") + "_" + fcFmt(r.s0 + (b0 - r.r0) * r.speed).replace(/[:.]/g, "-") + ".webm", data: c }); } }
+      if ((R.gdur || 0) <= 120 && used() < CAP * 0.6){ say("Recording a small copy of the golden edit (" + fmt(R.gdur) + ")… (keep this tab open)");
+        const g = await fcExcerpt(gold.url, 0, R.gdur, 1, 0.9e6); if (g && used() + g.length <= CAP) out.push({ name: "excerpts/golden_edit_small.webm", data: g }); } }
     const z = zipStore(out), a = document.createElement("a"); a.href = URL.createObjectURL(z); a.download = "report-bundle-" + id + ".zip"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     say("Saved (" + (z.size / 1e6).toFixed(1) + " MB).");
   } catch (e) { say("Couldn't make the bundle: " + (e.message || e)); }
