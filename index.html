@@ -5937,8 +5937,8 @@ function fcRender(){
       + fcNotesHtml(f.notes) + "</div>";
   };
   let h = R.files.map(card).join("");
-  h = '<div class="fcbundle"><button class="btn" type="button" id="fcBundle" title="Save a small zip with this check: the EDL / XML / project files, the results and frames of each flagged moment (no video)">Download Report Bundle</button><label class="tsstat fcexl"><input type="checkbox" id="fcBundleVid"' + (fcBundleVid ? " checked" : "") + '> Include video excerpts</label>'
-    + '<button class="btn" type="button" id="fcFull" title="Save the golden edit and the clips the flags involve at full quality, cut into pieces under 400 MB to attach">Download Full Files (in pieces)</button><span class="tsstat" id="fcBundleTip"></span></div>' + h;
+  h = '<div class="fcbundle"><button class="btn" type="button" id="fcBundle" title="Save a small zip with this check: the EDL / XML / project files, the results, frames and short video excerpts of each flagged moment">Download Report Bundle</button>'
+    + '<button class="btn" type="button" id="fcFull" title="Save the golden edit and the clips the flags involve at full quality, cut into pieces under 400 MB to attach">Download Videos (Trimmed)</button><span class="tsstat" id="fcBundleTip"></span></div>' + h;
   if (R.edlAudioOnly){ const A = R.edlAudioOnly, t = A.tracks;
     h += '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge pre_edited">No video</span></div><ul class="fcfacts">'
       + li("bad", "The EDL lists only sound: " + A.n + " audio edit" + (A.n === 1 ? "" : "s") + " (track" + (t.length === 1 ? " " + t[0] : "s " + t[0] + "\u2013" + t[t.length - 1]) + ") and no video edits, so the shots can't be checked from it.")
@@ -5960,7 +5960,6 @@ $("fcOut").addEventListener("click", e => {
     x.fb = x.fb === fb.dataset.fb ? null : fb.dataset.fb; w.querySelectorAll("button").forEach(q => q.classList.toggle("on", q.dataset.fb === x.fb)); return; }
   if (e.target.closest("#fcBundle")){ fcBundle(); return; }
   if (e.target.closest("#fcFull")){ fcFullFiles(); return; }
-  const cb = e.target.closest("#fcBundleVid"); if (cb){ fcBundleVid = cb.checked; try { localStorage.setItem("rr_bundle_vid", fcBundleVid ? "1" : "0"); } catch (_) {} return; }
   const b = e.target.closest(".fclink"); if (!b) return; const g = V().gold; if (g) g.player.seekTo(+b.dataset.t, true, b.dataset.end ? +b.dataset.end : null); });
 
 /* ---------- Report bundle: one small zip to send for review instead of the videos ----------
@@ -5977,7 +5976,7 @@ function zipStore(files){                                  /* files: [{ name, da
   const cdSize = cd.reduce((a, b) => a + b.byteLength, 0), end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cdSize, true); end.setUint32(16, off, true);
   return new Blob([...parts, ...cd, end.buffer], { type: "application/zip" });
 }
-let fcBundleVid = true; try { fcBundleVid = localStorage.getItem("rr_bundle_vid") !== "0"; } catch (_) {}
+const fcBundleVid = true;                                   /* the bundle always carries the video excerpts */
 /* a short excerpt of a video, recorded while it plays (picture at 480 px and its sound): played at "rate" so a sped-up
    or slowed shot plays as the edit has it. Returns WebM bytes, or null if the browser can't record. */
 async function fcExcerpt(url, t0, t1, rate = 1, bps = 1.2e6){
