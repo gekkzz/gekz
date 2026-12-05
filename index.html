@@ -2992,7 +2992,7 @@ function tsParseEDL(text, fps){
    The main storyline is the <spine>; clips connected above it (lane > 0) sit on top. A <timeMap> holds speed changes
    (and freeze frames, where the source time stops moving); <adjust-transform scale> holds punches and, with keyframes,
    slow zooms; <title> elements hold on-screen text. */
-function tsParseFCPXML(doc){
+function tsParseFCPXML(doc, gdur){
   const T = s => { if (s == null || s === "") return null; const m = /^(-?\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?s?$/.exec(String(s).trim()); return m ? +m[1] / (m[2] ? +m[2] : 1) : null; };   /* "7531/60s", "84s" or "8.5s" */
   const fmts = {}, assets = {}, effects = {}, medias = {};
   doc.querySelectorAll("resources > effect").forEach(f => { effects[f.getAttribute("id")] = f.getAttribute("name") || "generator"; });
@@ -3006,7 +3006,9 @@ function tsParseFCPXML(doc){
     const still = /\.(png|jpe?g|gif|bmp|tiff?|psd|heic|webp)$/i.test(name);
     assets[a.getAttribute("id")] = { name, still, start: T(a.getAttribute("start")) || 0, video: !still && (a.getAttribute("hasVideo") === "1" || /\.(mp4|mov|m4v|mxf|avi|mkv|mts)$/i.test(name)) };
   });
-  const seq = doc.querySelector("project > sequence") || doc.querySelector("sequence"); if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the FCPXML" };
+  /* several projects in one library: the one whose length is closest to the golden edit's */
+  const seqs = [...doc.querySelectorAll("project > sequence")], seq = gdur > 0 && seqs.length > 1 ? seqs.slice().sort((a, b) => Math.abs((T(a.getAttribute("duration")) || 0) - gdur) - Math.abs((T(b.getAttribute("duration")) || 0) - gdur))[0] : seqs[0] || doc.querySelector("sequence");
+  if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the FCPXML" };
   const fd = fmts[seq.getAttribute("format")] || 1 / 30, fps = Math.round(1 / fd * 1000) / 1000, tc0 = T(seq.getAttribute("tcStart")) || 0;
   const spine = seq.querySelector(":scope > spine") || seq.querySelector("spine"); if (!spine) return { events: [], zooms: [], fps, error: "no spine in the FCPXML" };
   const kids = el => [...el.children];
@@ -3078,8 +3080,12 @@ function tsParseFCPXML(doc){
 function tsParseXML(text, hidden, gdur){
   const doc = new DOMParser().parseFromString(String(text || ""), "application/xml");
   if (doc.querySelector("parsererror")) return { events: [], zooms: [], fps: 30, error: "not readable XML" };
-  if (doc.documentElement && doc.documentElement.tagName === "fcpxml") return tsFlattenEdits(tsParseFCPXML(doc), "fcpxml", hidden);
-  const seq = doc.querySelector("sequence"); if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the XML" };
+  if (doc.documentElement && doc.documentElement.tagName === "fcpxml") return tsFlattenEdits(tsParseFCPXML(doc, gdur), "fcpxml", hidden);
+  /* several timelines in one XML: the one whose length is closest to the golden edit's (nested sequences inside clips aren't candidates) */
+  const seqs = [...doc.querySelectorAll("sequence")].filter(q => !(q.parentElement && q.parentElement.closest("clipitem")));
+  const sLen = q => { const r = [...q.children].find(c => c.tagName === "rate"), tb = r ? +([...r.children].find(c => c.tagName === "timebase") || {}).textContent || 30 : 30, d = +([...q.children].find(c => c.tagName === "duration") || {}).textContent || 0; return d / tb; };
+  const seq = gdur > 0 && seqs.length > 1 ? seqs.slice().sort((a, b) => Math.abs(sLen(a) - gdur) - Math.abs(sLen(b) - gdur))[0] : seqs[0] || doc.querySelector("sequence");
+  if (!seq) return { events: [], zooms: [], fps: 30, error: "no sequence in the XML" };
   const kid = (el, name) => el && [...el.children].find(c => c.tagName === name);
   const txt = (el, name) => { const c = kid(el, name); return c ? c.textContent.trim() : ""; };
   const rate = kid(seq, "rate"), tb = +txt(rate, "timebase") || 30, ntsc = /true/i.test(txt(rate, "ntsc"));
@@ -3154,7 +3160,10 @@ function tsParseXML(text, hidden, gdur){
           const sub = (x0, x1) => { const y0 = Math.max(a, off + x0), y1 = Math.min(b, off + x1); return y1 > y0 + 1e-6 ? [y0, y1] : null; };
           sub.track = track; readTracks(nest, sub, depth + 1); return;
         }
-        const f = kid(c, "file"), name = ((f && (txt(f, "name") || files[f.getAttribute("id")])) || txt(c, "name") || "").trim();
+        /* a multicam clip: the angles it can show (each a source file); the one the golden edit shows is found by its frames */
+        const mcl = kid(c, "multiclip"), angles = mcl ? [...mcl.querySelectorAll(":scope > clip")].map(cl => { const fi = cl.querySelector("file"); return fi ? (txt(fi, "name") || files[fi.getAttribute("id")] || "").trim() : ""; }).filter(Boolean) : null;
+        const f = kid(c, "file"); let name = ((f && (txt(f, "name") || files[f.getAttribute("id")])) || "").trim();
+        if (!name && angles && angles.length) name = angles[0]; if (!name) name = (txt(c, "name") || "").trim();
         if (c.tagName === "generatoritem" || (!isFootage(name) && !STILL.test(name))){
           const gname = (txt(kid(c, "effect"), "name") || txt(c, "name") || "generator").trim(), words = textOf(c);
           const kind = /text|title|graphic|caption|subtitle|lower third/i.test(gname + " " + name) || words ? "title" : /matte|black|slug|bars|colou?r/i.test(gname) ? "matte" : "graphic";
@@ -3182,7 +3191,7 @@ function tsParseXML(text, hidden, gdur){
             sAt = s1q; }
           return;
         }
-        items.push({ kind: "footage", track, r0: span[0], r1: span[1], s0, s1, speed, reversed, clip: name, ...look });
+        items.push({ kind: "footage", track, r0: span[0], r1: span[1], s0, s1, speed, reversed, clip: name, angles: angles && angles.length > 1 ? angles : null, ...look });
       });
     });
   };
@@ -3231,7 +3240,7 @@ function tsFlattenEdits(P, kind, hidden){
     /* reversed: the frame shown at the start is the end of the source range, and it plays backwards */
     const s0 = !foot ? 0 : x.reversed ? x.s1 - (e.r0 - x.r0) * k : x.s0 + (e.r0 - x.r0) * k, s1 = !foot ? 0 : x.reversed ? x.s1 - (e.r1 - x.r0) * k : x.s0 + (e.r1 - x.r0) * k;
     return { video: true, audio: false, clip: foot ? x.clip : "", gen: foot ? null : { kind: x.kind, name: x.clip, black: !!x.black }, r0: e.r0, r1: e.r1, s0, s1, speed: k, reversed: !!x.reversed,
-             altS0: foot && x.reversed ? x.s0 + (e.r0 - x.r0) * k : null, sc0: x.sc0, sc1: x.sc1, kfT: x.kfT, itemR0: x.r0, levels: [], muted: false, trans: "C", transDur: 0, fromXml: true, track: x.track || 0, ...look(x) }; }
+             altS0: foot && x.reversed ? x.s0 + (e.r0 - x.r0) * k : null, sc0: x.sc0, sc1: x.sc1, kfT: x.kfT, itemR0: x.r0, levels: [], muted: false, trans: "C", transDur: 0, fromXml: true, track: x.track || 0, angles: x.angles || null, ...look(x) }; }
   /* overlays: one per item, over the time it's actually visible */
   const overlays = [];
   ovl.forEach(o => { const last = overlays[overlays.length - 1]; if (last && last.src === o.src && Math.abs(last.r1 - o.r0) < 1e-6){ last.r1 = o.r1; return; } overlays.push({ ...o }); });
@@ -3547,7 +3556,7 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
     fr.forEach((x, i) => g.drawImage(x, xs[i], 0, w, h));
     return { img: c, thumb: { w: c.width, h } };
   };
-  let giveUp = false;
+  let giveUp = false; const poolRelease = fcPoolHold();
   /* the browser is busy right after reading the source clips: retry once with a fresh player, and if a frame grab still
      fails, that one cut keeps the type the EDL / XML gives it (the other cuts carry on) */
   const strip = async t => {
@@ -3586,7 +3595,7 @@ async function tsEdlKinds(shotList, rows, url, fps, sig, prog){
       if ((s.kind === "punch_in" || s.kind === "punch_out") && !(s.scale > 1.07)) s.scale = m.scale;
       if (s.kind !== was) s.edlChanged = was;
     }
-  } finally { drop(); }
+  } finally { drop(); poolRelease(); }
   return { tried, failed };
 }
 /* camera timecode: phone and camera files often carry a start timecode (e.g. 13:45:22:10), and some EDLs give source times
@@ -4081,6 +4090,7 @@ async function tsRun(){
       let PJ = null, project = null;
       try { if (task.projUpload || sc(task.n, "proj").trim()){ prog("Reading the project files…"); PJ = await pjGet(task, sig); } }
       catch (e) { if (e.name === "AbortError") throw e; warn = (warn ? warn + " " : "") + "The project files couldn't be read (" + (e.message || e) + "), so they weren't used."; }
+      try { const unplay = await fcPlayCheck(V()); if (unplay.length) warn = (warn ? warn + " " : "") + unplay.join(" "); } catch (_) {}
       const RV = PJ ? pjRv(PJ, fr.dur) : null;
       if (PJ){ project = { captions: PJ.srt ? PJ.srt.cues.slice(0, 120).map(c => ({ t0: +c.t0.toFixed(2), t1: +c.t1.toFixed(2), text: c.text })) : [],
         music: (PJ.music || []).map(m => m.name).slice(0, 12), hidden: RV ? RV.hidden.map(h => ({ clip: stem(h.name), r0: +h.r0.toFixed(2), r1: +h.r1.toFixed(2) })) : [],
@@ -4471,7 +4481,8 @@ async function csWorkerRun(blob, sig, prog, full){
 async function csAudio(blob, info, cands, quick){
   if (!info.audio) return { note: "no audio track" };
   if (quick && blob.size > 2e8) return { note: "audio not checked in a quick scan" };
-  if (blob.size > 5e8) return { note: "audio not checked (file too large to decode in the browser)" };
+  /* decoding the sound reads the whole file into memory: on a computer with little memory, stop at a smaller size */
+  if (blob.size > ((navigator.deviceMemory || 8) <= 4 ? 2.5e8 : 5e8)) return { note: "audio not checked (file too large to decode in the browser)" };
   try {
     const ctx = new OfflineAudioContext(1, Math.ceil((info.duration + 1) * 8000), 8000);
     const ab = await ctx.decodeAudioData(await blob.arrayBuffer());
@@ -4554,6 +4565,8 @@ async function csRun(only, full){
   const all = only || (mineClips.every(c => res[c.name] && res[c.name].fid === csFileId(c) && res[c.name].report) ? mineClips.slice()
               : mineClips.filter(c => !(res[c.name] && res[c.name].fid === csFileId(c) && res[c.name].report)));
   csBusy = true; $("csRun").disabled = true; $("csStop").hidden = false; $("csPw").hidden = true;
+  { const big = all.filter(c => (c.size || (c.blob && c.blob.size) || 0) > 1.5e9);
+    if (big.length) csStat("Large clip" + (big.length === 1 ? "" : "s") + " (" + big.map(c => stem(c.name) + ", " + ((c.size || c.blob.size) / 1e9).toFixed(1) + " GB").join("; ") + "): the scan reads them one at a time, but if the browser struggles, close other tabs or scan them one by one with Rescan."); }
   csCtl = new AbortController(); const sig = csCtl.signal, calls = [];
   const paint = () => { if (mine()) csRender(); };
   try {
@@ -4563,7 +4576,8 @@ async function csRun(only, full){
       let blob, scan;
       try {
         prog("Opening the file…");
-        if (c.url.startsWith("blob:")) blob = await (await fetch(c.url, { signal: sig })).blob();
+        if (c.blob) blob = c.blob;                                                /* the file itself: no second copy in memory */
+        else if (c.url.startsWith("blob:")) blob = await (await fetch(c.url, { signal: sig })).blob();
         else { prog("Reading the clip from MEGA…"); blob = new Blob([await tsBytes(c.url, sig, s => { const m = /(\d+)%/.exec(s); prog("Reading the clip from MEGA… " + (m ? m[1] + "%" : "")); })]); }
         c.size = blob.size;
         scan = await csWorkerRun(blob, sig, prog, full);
@@ -4835,6 +4849,24 @@ const fcYield = () => new Promise(res => { const ch = new MessageChannel(); ch.p
 const fcPainted = v => document.hidden || !v.requestVideoFrameCallback ? fcSleep(120) : Promise.race([new Promise(res => v.requestVideoFrameCallback(() => res())), fcSleep(250)]);
 const fcPool = new Map();
 function fcPoolClose(){ fcPool.forEach(p => { try { p.v.removeAttribute("src"); p.v.load(); } catch (_) {} }); fcPool.clear(); }
+/* the open videos are shared by everything that reads frames (the check, the prompt build, the report bundle): each job
+   holds them while it runs, and they're closed only when the last one lets go */
+let fcPoolUsers = 0;
+/* can this browser play the video at all? An iPhone .MOV is usually HEVC (H.265), which Chrome on Windows plays only with
+   Microsoft's HEVC Video Extensions installed. Returns null when fine, or a plain explanation. */
+const fcPlayCache = new Map();
+async function fcPlayable(url, name){
+  if (fcPlayCache.has(url)) return fcPlayCache.get(url);
+  const v = document.createElement("video"); v.muted = true; v.preload = "metadata"; v.src = url;
+  const ok = await new Promise(res => { const t = setTimeout(() => res(null), 20000); v.onloadedmetadata = () => { clearTimeout(t); res(v.videoWidth > 0); }; v.onerror = () => { clearTimeout(t); res(false); }; });
+  try { v.removeAttribute("src"); v.load(); } catch (_) {}
+  let msg = null;
+  if (ok === false){ const hevc = typeof MediaSource !== "undefined" && !MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
+    msg = stem(name) + " can't be played in this browser" + (hevc ? ": it's most likely HEVC (H.265, the iPhone format), which this browser can't decode. On Windows, install Microsoft's \"HEVC Video Extensions\" from the Microsoft Store, or open the app in Microsoft Edge; Chrome and Safari on a Mac play it." : "."); }
+  fcPlayCache.set(url, msg); return msg;
+}
+async function fcPlayCheck(vids){ const out = []; for (const x of [vids.gold, ...(vids.clips || [])].filter(Boolean)){ const m = await fcPlayable(x.url, x.name); if (m) out.push(m); } return out; }
+function fcPoolHold(){ fcPoolUsers++; let done = false; return () => { if (done) return; done = true; fcPoolUsers = Math.max(0, fcPoolUsers - 1); if (!fcPoolUsers) fcPoolClose(); }; }
 async function fcGrab(url, times, W, H, sig, key){
   /* key: a separate, newly opened video for the same file (the double-check of flags reads its frames afresh) */
   key = key ? url + "#" + key : url; let P = fcPool.get(key);
@@ -4882,7 +4914,7 @@ async function fcRun(){
   if (!v.clips.length){ fcStat("Upload the source clips first: each shot is checked against them.", true); return; }
   /* the password is asked for up front, so a check can run start to finish unattended, even if Claude ends up needed */
   if (!tcPass){ fcPending = true; $("fcPw").hidden = false; $("fcPwIn").focus(); fcStat("Enter the check password to start. The check then runs to the end on its own (Claude is only used if something needs a look).", true); return; }
-  fcBusy = true; fcCtl = new AbortController(); const sig = fcCtl.signal;
+  fcBusy = true; fcCtl = new AbortController(); const sig = fcCtl.signal; const poolRelease = fcPoolHold();
   $("fcRun").disabled = true; $("fcStop").hidden = false; $("fcPw").hidden = true;
   const mine = () => cur === task, prog = m => { if (mine()) fcStat(m + "…"); };
   try {
@@ -4972,6 +5004,22 @@ async function fcRun(){
       /* frames mid-transition, or under a picture-in-picture / image, show more than the shot itself: not used to judge it */
       const blend = trs.map(t => [t.r0, t.r1]).concat(ovs.filter(o => (o.kind === "pip" || o.kind === "still" || o.kind === "graphic") && o.scale >= 25).map(o => [o.r0, o.r1]));
       const inTr = t => trs.find(w => t >= w.r0 - 1.5 / gfps && t <= w.r1 + 1.5 / gfps);
+      /* a clip name that isn't one of this task's files ("Clip 1 (1).MOV", "Clip_1_3.MOV", "IMG_4821.MOV"): when its shots
+         match one of the task's unclaimed clips frame for frame, it's taken to be that clip, renamed when uploaded */
+      const aliasNotes = [];
+      { const nz = n => stem(n || "").toLowerCase().replace(/[^a-z0-9]/g, ""), have = new Set(clips.map(c => nz(c.name)));
+        const ext = n => /\.[a-z0-9]{2,5}$/i.test((n || "").trim());
+        const lost = [...new Set(ev.filter(e => e.clip && ext(e.clip) && !have.has(nz(e.clip)) && !e.gen).map(e => e.clip.trim()))];
+        const claimed = new Set(ev.map(e => nz(e.clip)));
+        for (const n of lost){ const use = ev.filter(e => (e.clip || "").trim() === n), free = clips.filter(c => !claimed.has(nz(c.name)));
+          let best = null;
+          for (const c of free.length ? free : clips){ const ci = clips.indexOf(c), dur = srcs[ci] ? srcs[ci].dur : 0;
+            if (dur && use.some(e => Math.max(e.s0, e.s1 || e.s0) > dur + 0.5)) continue;
+            const rr = tsEdlCheck({ events: use.map(e => ({ ...e, clip: c.name })), fps: fileFps, blend }, G, srcs, clips);
+            const ok = rr.filter(q => q.status === "confirmed").length, fine = rr.filter(q => q.status === "confirmed" || q.status === "consistent").length, bad = rr.filter(q => q.status === "contradicted").length;
+            if (ok >= 1 && fine >= 0.6 * Math.max(1, fine + bad) && (!best || ok > best.ok)) best = { c, ok }; }
+          if (best){ use.forEach(e => { e.clipAs = e.clip; e.clip = best.c.name; }); claimed.add(nz(best.c.name));
+            aliasNotes.push("The " + kind + " names \"" + n + "\", which isn't one of this task's files, but its shot" + (use.length === 1 ? "" : "s") + " match " + stem(best.c.name) + " frame for frame, so it's taken to be that clip (renamed when it was uploaded)."); } } }
       const E = { events: ev, fps: fileFps, blend };
       let rows = tsEdlCheck(E, G, srcs, clips);
       /* a clip on an upper video track that the golden edit doesn't show, while the shots under it match: that track was
@@ -4997,6 +5045,18 @@ async function fcRun(){
             mg.push({ ...e }); });
           ev = mg; E.events = ev; rows = tsEdlCheck(E, G, srcs, clips); }
       }
+      /* a multicam clip, or a nested sequence with several layers: each piece the golden edit doesn't show as written is tried
+         against the multicam's other angles, then against the layer under it; a piece that then matches frame for frame is
+         read that way (the editor switched angles there), and noted */
+      { const angleNotes = []; let changed = false;
+        ev.forEach((e, i) => { if (!rows[i] || rows[i].status !== "contradicted") return;
+          if (e.angles){ for (const a of e.angles){ if (tsNormName(a) === tsNormName(e.clip)) continue; const q = tsEdlCheck({ ...E, events: [{ ...e, clip: a }] }, G, srcs, clips)[0];
+              if (q && q.status === "confirmed"){ angleNotes.push("Shot " + (i + 1) + " (" + fcGR(e.r0, e.r1) + ") is a multicam clip; the golden edit shows its " + stem(a) + " angle there, which matches frame for frame."); e.clip = a; changed = true; return; } } }
+          if (e.unders && !Number.isInteger(e.track)){ const us = fcNtsc(e.unders, gfps), ur = tsEdlCheck({ ...E, events: us }, G, srcs, clips);
+            const okL = ur.reduce((s0, q, k) => s0 + (q.status === "confirmed" ? us[k].r1 - us[k].r0 : 0), 0);
+            if (okL >= 0.6 * (e.r1 - e.r0) && !ur.some(q => q.status === "contradicted")){ angleNotes.push("Shot " + (i + 1) + " (" + fcGR(e.r0, e.r1) + ") sits in a nested sequence with several layers; the golden edit shows the layer underneath there (" + [...new Set(us.map(u => stem(u.clip)))].join(", ") + "), which matches frame for frame."); e.swapTo = us; changed = true; } } });
+        if (changed){ ev = ev.flatMap(e => e.swapTo ? e.swapTo : [e]); E.events = ev; rows = tsEdlCheck(E, G, srcs, clips); }
+        angleNotes.forEach(n => aliasNotes.push(n)); }
       /* mirrored and reversed footage: the golden edit's fingerprints flipped, and the source read the other way */
       const one = (e, g) => tsEdlCheck({ ...E, events: [e] }, g || G, srcs, clips)[0];
       /* a shot as the double-check of flags reads it: source time = a + (t - r0) x sp, and whether it's mirrored */
@@ -5031,6 +5091,12 @@ async function fcRun(){
       /* length */
       const end = Math.max(...ev.map(e => e.r1)), dl = end - gdur;
       res.len = { file: end, gold: gdur, ok: Math.abs(dl) <= 2.5 / gfps + 0.02 };
+      /* the golden edit runs a few seconds longer and that extra part isn't footage from any clip: an end card or outro
+         added when the video was saved or downloaded (TikTok and Instagram add one), not part of the edit */
+      if (!res.len.ok && dl < 0 && -dl <= 8){ const ks = []; for (let k = 0; k < G.count; k++) if (G.times[k] >= end + 0.1 && G.times[k] <= gdur - 0.05) ks.push(k);
+        const m = ks.length >= 3 ? tsMatchShot(G, ks.length > 20 ? ks.filter((_, q) => q % Math.ceil(ks.length / 20) === 0) : ks, srcs) : null;
+        if (ks.length >= 3 && !(m && m.ok)){ res.len.ok = true; res.len.endCard = -dl;
+          res.notes.push("The golden edit runs " + (-dl).toFixed(2) + " s longer than the " + kind + ", but the extra part at its end (" + fcGR(end, gdur) + ") isn't footage from any of the clips: most likely an end card or outro added when the video was saved or downloaded (TikTok and Instagram add one), not part of the edit."); } }
       if (!res.len.ok) issue({ t: Math.min(end, gdur), type: "length", sev: "high", label: "Length", text: "The file's timeline is " + fcFmt(end) + " long but the golden edit is " + fcFmt(gdur) + " (" + (dl > 0 ? "+" : "") + dl.toFixed(2) + " s)." });
       /* clips named in the file: a named clip that isn't one of the task's clips is a real problem. An entry with no clip
          name is something the editor generated (black filler, a title, a colour matte, a graphic): listed, not counted */
@@ -5253,6 +5319,7 @@ async function fcRun(){
       const offNote = (list, how) => { const by = {}; list.forEach(h => { (by[stem(h.clip)] = by[stem(h.clip)] || []).push(h); });
         Object.entries(by).forEach(([nm, hs]) => res.notes.push(nm + " sits on a video track above the shots at " + hs.slice(0, 6).map(h => fcGR(h.r0, h.r1)).join(", ") + (hs.length > 6 ? " and " + (hs.length - 6) + " more" : "") + ", but " + how
           + " The " + kind + " export doesn't record that a track is off, so it lists " + nm + " as the picture there; the shots underneath were checked instead, and they're what the golden edit shows.")); };
+      aliasNotes.forEach(n => res.notes.push(n));
       if (meta.fpsFix) res.notes.push("The XML labels its frame rate " + meta.fpsFix.from + " fps, but its frames line up with the golden edit at " + meta.fpsFix.to + " fps: Premiere rounds near-" + Math.round(meta.fpsFix.to) + " fps footage (phone clips, 29.97 fps) down when it exports, so the timings were read at " + meta.fpsFix.to + " fps.");
       if (meta.hidden && meta.hidden.length) offNote(meta.hidden, "that track is switched off in the Resolve project, so " + "only its sound is used there (a voiceover, for example).");
       if (hidTop.length) offNote(hidTop, "the golden edit doesn't show it there while the shots underneath match: its track was most likely switched off in the editor, so only its sound is used (a voiceover, for example).");
@@ -5280,7 +5347,10 @@ async function fcRun(){
     };
     let M;
     if (fcCache && fcCache.key === key) M = structuredClone(fcCache.M);
-    else { M = await measureAll(); fcCache = { key, M: structuredClone(M) }; }
+    else {
+      /* a video this browser can't decode would only show up later as "couldn't be measured": say why up front */
+      const unplay = await fcPlayCheck(v); if (unplay.length && mine()) fcStat(unplay.join(" "), true);
+      M = await measureAll(); if (unplay.length) M.warn = unplay.concat(M.warn || []); fcCache = { key, M: structuredClone(M) }; }
     const { files, warn, gdur, aspect, srcDur = [], musicRes = [], edlAudioOnly = null } = M;
     const FW = aspect >= 1 ? 240 : Math.round(240 * aspect), FH = aspect >= 1 ? Math.round(240 / aspect) : 240;
     /* "Checking zooms 5 of 27 (15%)" */
@@ -5868,7 +5938,7 @@ async function fcRun(){
       const at = ((e.stack || "").split("\n").find(l => /at \w/.test(l)) || "").trim().replace(/^at /, "").replace(/\s*\(.*$/, "");
       if (mine()) fcStat((e.message || String(e)) + (at ? " [in " + at + "]" : "") + ". Press Check Files again; if it keeps happening, send a screenshot of this message.", true); }
   } finally {
-    fcPoolClose();
+    poolRelease();
     fcBusy = false; fcCtl = null; $("fcRun").disabled = false; $("fcStop").hidden = true;
   }
 }
@@ -5914,7 +5984,7 @@ function fcRender(){
   const card = f => {
     const [cls, word] = V2[f.verdict], s = f.shots, c = f.cuts;
     const facts = [
-      li(f.len.ok ? "ok" : "bad", "Length: " + fcFmt(f.len.file) + (f.len.ok ? ", same as the golden edit" : " vs the golden edit's " + fcFmt(f.len.gold))),
+      li(f.len.ok ? "ok" : "bad", "Length: " + fcFmt(f.len.file) + (f.len.endCard ? ", same as the golden edit apart from an end card at its end (see Notes)" : f.len.ok ? ", same as the golden edit" : " vs the golden edit's " + fcFmt(f.len.gold))),
       li(f.missing.length ? "bad" : "ok", (f.missing.length ? f.missing.length + " clip name" + (f.missing.length === 1 ? "" : "s") + " not found among this task's clips: " + f.missing.map(n => "\"" + esc(n) + "\"").join(", ") : "All clips it names are this task's clips") + (f.unnamed ? " (" + f.unnamed + " entr" + (f.unnamed === 1 ? "y isn't" : "ies aren't") + " a clip file: see Notes)" : "")),
       /* the marks say whether anything disagrees: a cross for a mismatch, a "!" only when too much couldn't be checked
          to call it; things that simply couldn't be measured, with nothing against them, stay green and go in Notes */
@@ -5942,10 +6012,13 @@ function fcRender(){
   let h = R.files.map(card).join("");
   h = '<div class="fcbundle"><button class="btn" type="button" id="fcBundle" title="Save a small zip with this check: the EDL / XML / project files, the results, frames and short video excerpts of each flagged moment">Download Report Bundle</button>'
     + '<button class="btn" type="button" id="fcFull" title="Save the golden edit and the clips the flags involve at full quality, cut into pieces under 400 MB to attach">Download Videos (Trimmed)</button><span class="tsstat" id="fcBundleTip"></span></div>' + h;
-  if (R.edlAudioOnly){ const A = R.edlAudioOnly, t = A.tracks;
-    h += '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge pre_edited">No video</span></div><ul class="fcfacts">'
-      + li("bad", "The EDL lists only sound: " + A.n + " audio edit" + (A.n === 1 ? "" : "s") + " (track" + (t.length === 1 ? " " + t[0] : "s " + t[0] + "\u2013" + t[t.length - 1]) + ") and no video edits, so the shots can't be checked from it.")
-      + li("bad", "It was most likely exported with only the audio tracks switched on. An EDL of the video track (V1) is needed.") + "</ul></div>"; }
+  if (R.edlAudioOnly){ const A = R.edlAudioOnly, t = A.tracks, xmlOk = R.files.some(f => f.kind === "XML" && f.verdict !== "bad");
+    const what = "The EDL lists only sound: " + A.n + " audio edit" + (A.n === 1 ? "" : "s") + " (track" + (t.length === 1 ? " " + t[0] : "s " + t[0] + "\u2013" + t[t.length - 1]) + ") and no video edits, so the shots can't be checked from it.";
+    /* the XML covers the picture: what was submitted still rebuilds the edit, so it's a note, not a problem */
+    h += xmlOk ? '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge unsure">Sound only</span></div><ul class="fcfacts">'
+        + li("ok", what) + li("ok", "The XML covers the video and matches the golden edit, so the edit can still be rebuilt from what was submitted. (It was most likely exported with only the audio tracks switched on.)") + "</ul></div>"
+      : '<div class="cscard"><div class="cshead"><span class="csname">EDL</span><span class="csbadge pre_edited">No video</span></div><ul class="fcfacts">'
+        + li("bad", what) + li("bad", "It was most likely exported with only the audio tracks switched on. An EDL of the video track (V1) is needed.") + "</ul></div>"; }
   if (R.proj) h += fcProjCard(R.proj, li);
   if (R.warn.length || R.claude) h += '<p class="fcnote">' + [R.warn.length ? "Note: " + esc(R.warn.join("; ")) + "." : "", R.claude ? esc(R.claude.model + " looked at the doubtful shots · ≈ $" + (R.claude.cost_usd || 0).toFixed(3)) : "", "Checked " + new Date(R.at).toLocaleString() + "."].filter(Boolean).join(" ") + "</p>";
   out.innerHTML = h;
@@ -6036,6 +6109,7 @@ async function fcFullFiles(){
 async function fcBundle(){
   const R = cur && cur.fcRes, tip = $("fcBundleTip"), task = cur; if (!R || !tip) return;
   const say = m => { const t = $("fcBundleTip"); if (t) t.textContent = m; }; say("Putting the bundle together…");
+  const poolRelease = fcPoolHold();
   try {
     const enc = new TextEncoder(), out = [], id = (task.manual ? "manual" : String(task.key || task.n || "task")).replace(/[^\w.-]+/g, "_");
     out.push({ name: "report.txt", data: enc.encode("Report bundle for " + id + "\n" + new Date(R.at).toLocaleString() + "\n\n" + $("fcOut").innerText.split("\n").filter(l => !/^(Your call:|False flag|Correct|Putting the bundle together…|Download Report Bundle|Grabbing frames for flag.*)$/.test(l.trim())).join("\n")
@@ -6079,6 +6153,7 @@ async function fcBundle(){
     const z = zipStore(out), a = document.createElement("a"); a.href = URL.createObjectURL(z); a.download = "report-bundle-" + id + ".zip"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     say("Saved (" + (z.size / 1e6).toFixed(1) + " MB).");
   } catch (e) { say("Couldn't make the bundle: " + (e.message || e)); }
+  finally { poolRelease(); }
 }
 
 /* ---------- Side by Side: two halves, each showing the rubric, a source clip, the golden edit or the generated video ---------- */
