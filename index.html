@@ -21,6 +21,7 @@ h1{margin:0;font-size:18px;font-weight:600}
 .meta{color:var(--mut);font-size:13px}
 .fname{flex:0 1 auto;min-width:40px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .barrow > .btn,.barrow > a{flex:none}
+.dltip{font-size:13px;color:var(--mut)}
 @media (max-width:1800px){.fname{display:none}}   /* too little room beside the tabs; the name is on Download CSV's tooltip */
 .btn{all:unset;cursor:pointer;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--btn);font-weight:600;font-size:14px}
 .btn:hover{border-color:var(--mut)}
@@ -376,7 +377,7 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .bfsb:hover{background:var(--btn)}
 .bfsb[disabled]{opacity:.35;cursor:not-allowed;background:none}
 .bfsval{min-width:38px;text-align:center;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
-.sbsbody #badStage > .nhead{display:none}   /* in Side by Side the half's button already says Went Wrong; Copy sits in the button row */
+.sbsbody #badStage > .nhead,.sbsbody #goodStage > .nhead{display:none}   /* in Side by Side the half's button already says Went Wrong; Copy sits in the button row */
 .player{position:relative}
 .szo{position:absolute;pointer-events:none;z-index:2}
 .szo svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -478,6 +479,30 @@ textarea.notes[hidden],.notesview[hidden]{display:none !important}
 .tscore{display:inline-flex;align-items:baseline;gap:8px;margin-right:4px}
 .tscore b{font-size:16px}
 .tscore .sheetsc{color:#d4a72c;font-size:12px}
+/* laptop screens (961-1440 px wide): the same rows as on a wide screen, each kept on one line by tightening the
+   spacing and type a little. Wider screens are untouched; phones (960 and under) keep their own layout. */
+@media (min-width:961px) and (max-width:1440px){
+  header{padding:10px 16px;gap:8px 16px}
+  .tabs{flex-wrap:nowrap;gap:8px}
+  .tabgrp{flex-wrap:nowrap}
+  .tabgrp .tab{padding:5px 10px;font-size:14px}
+  .barrow{flex-wrap:nowrap !important;gap:8px}
+  .barrow > .btn{padding:6px 11px;font-size:13px}
+  .taskbar{padding:7px 16px;gap:6px 10px;font-size:13px}
+  .taskbar .btn{padding:6px 11px;font-size:13px}
+  .taskbar .navb{padding:4px 9px}
+  .taskbar select#taskSel{min-width:190px;max-width:290px}
+  .taskbar input[type=search]{width:140px}
+  .tright{gap:8px 10px}
+}
+@media (min-width:961px) and (max-width:1200px){
+  .tabgrp .tab{padding:4px 8px;font-size:13px}
+  .barrow > .btn{padding:5px 9px;font-size:12.5px}
+  .taskbar select#taskSel{min-width:160px;max-width:230px}
+  .taskbar input[type=search]{width:120px}
+  .taskbar .slab{display:none}            /* the box's placeholder already says what it searches */
+  .tscore .scsub{font-size:11px}
+}
 .megap{margin:10px 24px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:13px}
 .megap .mrow{display:grid;grid-template-columns:minmax(0,1fr) 160px 90px;gap:10px;align-items:center;padding:3px 0}
 .megap .mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -491,7 +516,10 @@ td.kind .kindb{margin-top:5px}
 .compact td.kind .kindb{margin-top:0}
 .kindb.I{color:#3fb950;border-color:#2e6b3a}
 .kindb.E{color:#f0883e;border-color:#7a4a22}
-.kindb:hover{filter:brightness(1.2)}
+.kindb:hover{filter:brightness(1.2);background:rgba(255,255,255,.06)}
+.kindb::after{content:" \21C4";opacity:.7}   /* the swap arrows: click to switch positive / negative */
+/* the verdict's reason (below the timestamps) is hidden for now; it's still kept and copied with the task's values */
+td.c-why{display:none !important}
 .kindb:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 td.c-ts{min-width:220px;max-width:300px}
 td.c-why{min-width:240px;max-width:360px}
@@ -561,7 +589,7 @@ td.id{width:64px}
     <label class="btn o-green" tabindex="0">Upload Source Clips<input id="upSrc" type="file" accept="video/*,.mov" multiple hidden></label>
     <label class="btn o-green" tabindex="0">Upload Golden Edit<input id="upGold" type="file" accept="video/*,.mov" hidden></label>
     <label class="btn o-green" tabindex="0">Upload Generated<input id="upGen" type="file" accept="video/*,.mov" hidden></label>
-    <button class="btn o-blue" id="dl" disabled>Download CSV</button>
+    <button class="btn o-blue" id="dl" disabled title="Copy this task's edited values to paste into its row in the Google Sheet">Copy Task Values</button><span class="tip dltip" id="dlTip" aria-live="polite"></span>
     </div>
   </div>
 </header>
@@ -571,7 +599,7 @@ td.id{width:64px}
   <button class="btn navb" id="prevT" title="Previous task" aria-label="Previous task">&lsaquo;</button>
   <button class="btn navb" id="nextT" title="Next task" aria-label="Next task">&rsaquo;</button>
   <span class="tmeta" id="tpos"></span>
-  <label>Search <input id="taskSearch" type="search" placeholder="Task ID or category" autocomplete="off" spellcheck="false" aria-label="Search tasks"></label>
+  <label><span class="slab">Search</span> <input id="taskSearch" type="search" placeholder="Task ID or category" autocomplete="off" spellcheck="false" aria-label="Search tasks"></label>
   <span class="tmeta" id="tfound"></span>
   <button class="btn manreset" id="manReset" type="button" hidden title="Clear everything in the Manual task (videos, prompt, notes, EDL / XML, retest results) to start a new one">Reset Task</button>
   <button class="btn manreset" id="clearCache" type="button" title="Remove what this app has saved in this browser: the loaded CSV, its notes and scores, prompt builds, check results and saved video pieces (layout settings stay)">Clear Cache</button>
@@ -770,11 +798,11 @@ td.id{width:64px}
 <div id="flagsHome" hidden><div id="flagsStage" class="flagsstage"></div></div>
 <section id="p-verdicts" hidden>
   <div class="split even">
-    <div class="stage">
+    <div id="goodHome"><div class="stage" id="goodStage">
       <div class="nhead top"><label for="notesGood">Went Well</label>
         <span class="nact"><span class="tip" id="gtip" aria-live="polite"></span><button class="btn" id="gcopy">Copy to clipboard</button></span></div>
-      <textarea id="notesGood" class="notes solo" spellcheck="false" placeholder="Write what the model did well (column S)"></textarea>
-    </div>
+      <textarea id="notesGood" class="notes solo" spellcheck="false" placeholder="Write what the model did well (column AG, what_did_well)"></textarea>
+    </div></div>
     <div id="badHome">
       <div class="stage" id="badStage">
         <div class="nhead top"><label for="notesBad">Went Wrong</label>
@@ -936,7 +964,7 @@ function load(text, name){
   dirty = false; cur = null;
   $("dl").disabled = false; $("add").disabled = false;
   $("taskbar").hidden = false; $("tbl").hidden = false; $("empty").hidden = true;
-  $("file").textContent = $("file").title = name; $("dl").title = "Download the edited copy of " + name;
+  $("file").textContent = $("file").title = name; $("dl").title = "Copy this task's edited values (from " + name + ") to paste into its row in the Google Sheet";
   fillTaskSel();
   note("");
   sheetHash = hashText(text);
@@ -1093,7 +1121,7 @@ function draw(){
   $("body").innerHTML = rows.map((r, n) => {
     const t = (k, ph) => `<textarea rows="1" spellcheck="false" placeholder="${ph || "\u2014"}" data-n="${n}" data-k="${k}"></textarea>`;
     return `<tr class="k${r.kind}${flagHas(cur, rowKey(r, n)) ? " flagged" : ""}"><td class="id" data-label="ID">${t("id")}</td>
-      <td class="kind" data-label="Type"><button class="kindb ${r.kind}" data-n="${n}" title="Switch between positive (I) and negative (E)">${r.kind === "E" ? "Negative" : "Positive"}</button></td>
+      <td class="kind" data-label="Type"><button class="kindb ${r.kind}" data-n="${n}" title="Click to switch between positive (I) and negative (E). Writing 'The video should not' switches it too.">${r.kind === "E" ? "Negative" : "Positive"}</button></td>
       <td class="w" data-label="Weight">${t("w")}</td>
       <td class="crit" data-label="Criterion">${t("crit")}</td>
       <td class="c-ts" data-label="Timestamps">${t("ts", "No timestamps")}<div class="chips">${chipsHTML(r, n)}</div></td>
@@ -1127,6 +1155,7 @@ $("body").addEventListener("input", e => {
   r[k] = a.value; if (k === "id") r.raw = false;
   fit(a); mark(a); dirty = true; scheduleSave();
   if (k === "w") score();
+  if (k === "crit") polarityWatch(r, a);
   if (k === "ts"){ a.parentElement.querySelector(".chips").innerHTML = chipsHTML(r, +a.dataset.n); applyFilter(); liveUpdate(); }
 });
 $("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") e.target._undoOpen = false; });
@@ -1161,13 +1190,50 @@ $("body").addEventListener("click", e => {
 const nextId = k => k + (cur.rows.reduce((m, r) => { const x = new RegExp("^" + k + "(\\d+)$").exec(r.id.trim()); return x ? Math.max(m, +x[1]) : m; }, 0) + 1);
 function insertAt(k){ let i = -1; cur.rows.forEach((r, j) => { if (r.kind === k) i = j; }); return i >= 0 ? i + 1 : (k === "I" ? 0 : cur.rows.length); }
 
+/* switching a row between positive (I) and negative (E) moves it to the end of the other list and renumbers both lists
+   so the IDs stay in sequence (I1, I2, I3...). Every reference to a renumbered ID in Went Well and Went Wrong ("[I4]",
+   "[I3, I4, out ...]") and the row's flag follow the new numbers. Undo puts all of it back. */
+function idSnap(t){ saveTexts(); return { ids: new Map(t.rows.map(r => [r, r.id])), good: t.text.good, bad: t.text.bad, flags: JSON.stringify(flagsOf(t)) }; }
+function idRestore(t, sn){
+  t.rows.forEach(r => { if (sn.ids.has(r)) r.id = sn.ids.get(r); });
+  t.text.good = sn.good; t.text.bad = sn.bad;
+  const fl = flagsOf(t); fl.splice(0, fl.length, ...JSON.parse(sn.flags)); flagsSave(); flagsRefresh();
+  if (textOwner === t) noteViewsSet(t);
+}
+function noteViewsSet(t){ ["good", "bad"].forEach(k => { const ta = $(TEXTS[k]); ta.value = t.text[k] || ""; if (typeof renderNoteView === "function" && ta._view) renderNoteView(ta); }); }
+function renumber(t, sn){
+  ["I", "E"].forEach(k => { let i = 0; t.rows.forEach(r => { if (r.kind === k && /^[IE]\d+$/i.test((r.id || "").trim())) r.id = k + (++i); }); });
+  const map = {}; t.rows.forEach(r => { const was = (sn.ids.get(r) || "").trim(); if (was && was !== r.id) map[was.toUpperCase()] = r.id; });
+  if (!Object.keys(map).length) return;
+  const fix = txt => String(txt || "").replace(/\[([^\]\n]*)\]/g, (m, inner) => "[" + inner.replace(/\b([IE]\d+)\b/g, id => map[id.toUpperCase()] || id) + "]");
+  ["good", "bad"].forEach(k => { if (t.text[k] != null) t.text[k] = fix(t.text[k]); });
+  flagsOf(t).forEach(f => { if (f.kind === "r" && f.id && map[f.id.toUpperCase()]){ f.id = map[f.id.toUpperCase()]; f.k = "r:" + f.id; } });
+  flagsSave(); flagsRefresh();
+  if (textOwner === t) noteViewsSet(t);
+}
 function switchKind(n){
-  const r = cur.rows[n], to = r.kind === "E" ? "I" : "E";
-  pushUndo({ type: "kind", r, index: n, before: { kind: r.kind, id: r.id } });
+  const r = cur.rows[n], to = r.kind === "E" ? "I" : "E", sn = idSnap(cur);
+  pushUndo({ type: "kind", r, index: n, before: { kind: r.kind, id: r.id }, snap: sn });
   cur.rows.splice(n, 1);
   r.kind = to; r.id = nextId(to); r.raw = false;
   cur.rows.splice(insertAt(to), 0, r);
+  renumber(cur, sn);
   dirty = true; scheduleSave(); draw(); flashRow(r);
+}
+/* the wording decides: "The video should not ..." is a negative row, "The video should ..." a positive one. Checked a
+   moment after typing stops, so a word half-typed doesn't flip the row back and forth */
+const polarityOf = txt => /^\s*(?:the\s+)?(?:video|edit)\s+(?:should\s+not|shouldn['\u2019]?t|must\s+not|mustn['\u2019]?t|does\s+not|doesn['\u2019]?t)\b/i.test(txt) ? "E"
+  : /^\s*(?:the\s+)?(?:video|edit)\s+(?:should|must)\b/i.test(txt) ? "I" : null;
+const polTimers = new WeakMap();
+function polarityWatch(r, a){
+  clearTimeout(polTimers.get(r));
+  polTimers.set(r, setTimeout(() => {
+    if (!cur || !cur.rows.includes(r)) return;
+    const want = polarityOf(r.crit || ""); if (!want || want === r.kind) return;
+    const focused = document.activeElement === a, caret = focused ? a.selectionStart : null;
+    switchKind(cur.rows.indexOf(r));
+    if (focused){ const tr = rowEls()[cur.rows.indexOf(r)], f = tr && tr.querySelector('textarea[data-k="crit"]'); if (f){ f.focus(); try { f.setSelectionRange(caret, caret); } catch (_) {} } }
+  }, 900));
 }
 
 function addRow(){
@@ -1210,6 +1276,7 @@ function undo(){
     const i = cur.rows.indexOf(st.r); if (i >= 0) cur.rows.splice(i, 1);
     st.r.kind = st.before.kind; st.r.id = st.before.id;
     cur.rows.splice(Math.min(st.index, cur.rows.length), 0, st.r);
+    if (st.snap) idRestore(cur, st.snap);
   }
   dirty = true; scheduleSave(); draw(); updUndo(); tcStaleCheck();
   if (st.type !== "add") flashRow(st.r);
@@ -1235,14 +1302,48 @@ function buildCSV(){
   });
   return { csv: toCSV([sheet.head].concat(out)), missingVerdicts };
 }
-$("dl").addEventListener("click", () => {
-  if (!sheet) return;
-  const { csv, missingVerdicts } = buildCSV();
-  if (missingVerdicts.length && !confirm("These rows have no Pass/Fail yet: " + missingVerdicts.slice(0, 12).join(", ") + (missingVerdicts.length > 12 ? " and " + (missingVerdicts.length - 12) + " more" : "") + ". Download anyway?")) return;
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  a.download = sheet.name.replace(/\.csv$/i, "") + "-edited.csv";
-  a.click(); URL.revokeObjectURL(a.href); dirty = false; clearSave();
+/* ---------- Copy Task Values: the current task's edited values, ready to paste into its row of the Google Sheet ----------
+   A paste fills cells side by side and can't skip any, so the copy is one row covering every column from the first
+   value that's exported (prompt) to the last (what_was_wrong). The columns that aren't edited here but sit in between
+   (category, concept, input files, the video links, model...) are copied back with the values the CSV had, so they
+   come out the same. Columns before prompt and after what_was_wrong aren't touched at all. */
+const EXPORT_KEYS = ["prompt", "multi", "pos", "pfp", "neg", "pfn", "score", "good", "bad"];
+const colName = i => { let s = ""; i++; while (i > 0){ const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+function taskValues(t){
+  saveTexts();
+  const vals = {}, now = serTask(t);
+  let rubricChanged = false;
+  ["pos", "pfp", "neg", "pfn"].forEach(k => { vals[k] = now[k]; if (now[k] !== t.base[k]) rubricChanged = true; });
+  const s = scoreOf(t); vals.score = rubricChanged && s.pct != null ? s.pct.toFixed(2) + "%" : sc(t.n, "score");
+  Object.keys(TEXTS).forEach(k => { vals[k] = t.text[k] != null ? t.text[k] : sc(t.n, k); });
+  const ixs = EXPORT_KEYS.map(k => sheet.ix[k]).filter(i => i >= 0), lo = Math.min(...ixs), hi = Math.max(...ixs);
+  const byIx = {}; EXPORT_KEYS.forEach(k => { if (sheet.ix[k] >= 0) byIx[sheet.ix[k]] = vals[k]; });
+  const row = sheet.rows[t.n] || [], cells = [];
+  for (let i = lo; i <= hi; i++) cells.push(i in byIx ? byIx[i] : (row[i] ?? ""));
+  const passed = []; for (let i = lo; i <= hi; i++) if (!(i in byIx)) passed.push(i);
+  return { cells, lo, hi, passed, sheetRow: t.n + 2 };
+}
+async function copyRow(cells){
+  /* the sheet takes the HTML table (line breaks stay inside their cell); plain text is the fallback, quoted the way
+     spreadsheets expect for cells with line breaks, tabs or quotes */
+  const html = '<meta charset="utf-8"><table><tr>' + cells.map(v => '<td style="white-space:pre-wrap">' + esc(v).replace(/\r?\n/g, "<br>") + "</td>").join("") + "</tr></table>";
+  const text = cells.map(v => /[\t\n\r"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v).join("\t");
+  try { await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]); return true; }
+  catch (_) {
+    let ok = false; const h = e => { e.clipboardData.setData("text/html", html); e.clipboardData.setData("text/plain", text); e.preventDefault(); ok = true; };
+    document.addEventListener("copy", h, { once: true }); try { document.execCommand("copy"); } catch (_) {} document.removeEventListener("copy", h); return ok;
+  }
+}
+$("dl").addEventListener("click", async () => {
+  /* a short word beside the button; the instructions go in the message bar under the header */
+  const tip = $("dlTip"), say = (m, ms, short) => { note(m); setTimeout(() => { if ($("msgTxt").textContent === m) note(""); }, ms || 8000);
+    tip.textContent = short || ""; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.textContent = ""; }, 2500); };
+  if (!sheet || !cur || cur.manual){ say("Open a task from the sheet first (Manual isn't in the sheet)."); return; }
+  const missing = cur.rows.filter(r => r.id && !r.ev).map(r => r.id);
+  if (missing.length && !confirm("These rows have no Pass/Fail yet: " + missing.slice(0, 12).join(", ") + (missing.length > 12 ? " and " + (missing.length - 12) + " more" : "") + ". Copy anyway?")) return;
+  const v = taskValues(cur);
+  if (!(await copyRow(v.cells))){ say("Copy failed: the browser blocked the clipboard."); return; }
+  say("Copied. In the sheet, click cell " + colName(v.lo) + v.sheetRow + " (task " + cur.id + "'s prompt) and paste: it fills " + colName(v.lo) + "–" + colName(v.hi) + ".", 15000, "Copied");
 });
 
 $("up").addEventListener("change", e => {
@@ -6519,8 +6620,11 @@ async function fcBundle(){
 }
 
 /* ---------- Side by Side: two halves, each showing the rubric, a source clip, the golden edit or the generated video ---------- */
-const SBS_ITEMS = [["src", "Source Clips"], ["gold", "Golden Edit"], ["gen", "Generated Video"], ["rubric", "Rubric"], ["bad", "Went Wrong"], ["flags", "Flags"]];
-const SBS_NAME = { rubric: "The rubric", src: "The source clip", gold: "The golden edit", gen: "The generated video", bad: "Went Wrong", flags: "Flags" };
+const SBS_ITEMS = [["src", "Source Clips"], ["gold", "Golden Edit"], ["gen", "Generated Video"], ["rubric", "Rubric"], ["good", "Went Well"], ["bad", "Went Wrong"], ["flags", "Flags"]];
+const SBS_NAME = { rubric: "The rubric", src: "The source clip", gold: "The golden edit", gen: "The generated video", good: "Went Well", bad: "Went Wrong", flags: "Flags" };
+/* Double View: the left half shows the videos, the right half the rubric and notes */
+const SBS_SIDE = [["src", "gold", "gen"], ["rubric", "good", "bad", "flags"]];
+const sbsSide = sel => SBS_SIDE[0].includes(sel) ? 0 : 1;
 const SBS_EMPTY = { src: "No source clips for this task yet. Use Load videos from MEGA, or Upload Source Clips.",
   gold: "No golden edit for this task yet. Use Load videos from MEGA, or Upload Golden Edit.",
   gen: "No generated video for this task yet. Use Load videos from MEGA, or Upload Generated." };
@@ -6537,11 +6641,13 @@ function sbsEmptyHTML(s){
 const SBS_STORE = "rr-sbs-layout-v2";
 let halves = [{ sel: "gen", mode: "main", at: 1 }, { sel: "rubric", mode: "main", at: 2 }];   /* first visit: generated left, rubric right */
 try { const j = JSON.parse(localStorage.getItem(SBS_STORE) || "null");
-  if (Array.isArray(j) && j.length === 2 && j.every(h => SBS_ITEMS.some(x => x[0] === h.sel))) halves = j.map((h, i) => ({ sel: h.sel, mode: h.sel === "src" && h.mode === "clips" ? "clips" : "main", at: +h.at || i + 1 })); } catch (_) {}
+  if (Array.isArray(j) && j.length === 2 && j.every((h, i) => h && SBS_SIDE[i].includes(h.sel))) halves = j.map((h, i) => ({ sel: h.sel, mode: h.sel === "src" && h.mode === "clips" ? "clips" : "main", at: +h.at || i + 1 }));
+  else if (Array.isArray(j) && j.length === 2){ const l = j.find(h => h && SBS_SIDE[0].includes(h.sel)), r = j.find(h => h && SBS_SIDE[1].includes(h.sel));   /* a layout saved before the halves had fixed sides */
+    halves = [{ sel: l ? l.sel : "gen", mode: l && l.sel === "src" && l.mode === "clips" ? "clips" : "main", at: 1 }, { sel: r ? r.sel : "rubric", mode: "main", at: 2 }]; } } catch (_) {}
 /* Triple View: three columns with fixed contents (golden edit / generated video, source clips, rubric / Went Wrong / Flags).
    It shares all of Double View's code: `halves` points at whichever layout is on screen. */
-const TRI_GROUPS = { media: ["gold", "gen"], src: ["src"], notes: ["rubric", "bad", "flags"] };
-const TRI_LABEL = { media: "Golden edit and generated video", src: "Source clips", notes: "Rubric, Went Wrong and Flags" };
+const TRI_GROUPS = { media: ["gold", "gen"], src: ["src"], notes: ["rubric", "good", "bad", "flags"] };
+const TRI_LABEL = { media: "Golden edit and generated video", src: "Source clips", notes: "Rubric, Went Well, Went Wrong and Flags" };
 const TRI_STORE = "rr-tri-layout";
 const sbsHalves = halves;
 let triCols = ["media", "src", "notes"];      /* the swap button trades the first two */
@@ -6592,8 +6698,9 @@ const playerOf = (v, sel) => sel === "src" ? (v.active && v.active.player) : sel
 function moveTo(el, parent, before){ if (el && el.parentNode !== parent) parent.insertBefore(el, before || null); }
 /* the Went Wrong notepad (with its Copy button) lives on its own tab unless a Side by Side half shows it */
 function badHome(){ moveTo($("badStage"), $("badHome")); }
+function goodHome(){ moveTo($("goodStage"), $("goodHome")); }
 function sendHome(v){
-  badHome();
+  badHome(); goodHome();
   v.clips.forEach(c => moveTo(c.host, curTab === "clips" ? $("csStage") : $("clipStage")));
   ["gold", "gen"].forEach(k => { if (v[k]) moveTo(v[k].host, k === "gold" && curTab === "test" ? $("testGoldStage") : k === "gold" && curTab === "files" ? $("fcGoldStage") : $(STAGE[k])); });   /* the Testing tab has its own spot for the golden edit */
   $("testGoldEmpty").hidden = !!v.gold; $("fcGoldEmpty").hidden = !!v.gold;
@@ -6616,7 +6723,7 @@ function sbsBar(h){
       + v.clips.map((c, i) => btn("", `data-clip="${i}" title="${escA(c.name)}"`, stem(c.name), c === v.active)).join("")
       + (viewKey === "tri" ? "" : btn(" back", 'data-back="1"', "Back", false));   /* Triple View's middle column is always the clips */
   const nf = cur ? flagsOf(cur).length : 0;
-  const items = viewKey === "tri" ? SBS_ITEMS.filter(([k]) => triItems(h).includes(k)) : SBS_ITEMS;
+  const items = viewKey === "tri" ? SBS_ITEMS.filter(([k]) => triItems(h).includes(k)) : SBS_ITEMS.filter(([k]) => SBS_SIDE[h].includes(k));
   return items.map(([k, label]) => btn("", `data-sel="${k}"`, k === "src" && v.clips.length ? label + " (" + v.clips.length + ")" : k === "flags" && nf ? label + " (" + nf + ")" : label, half.sel === k)).join("")
     + ((half.sel === "gold" || half.sel === "gen") && v[half.sel] && sbsOwner(half.sel) === h
        ? btn(" szc", 'data-sz="1" title="Outline the Instagram Reels safe zone on the video"', "Safe Zone Checker", safeZone) : "")
@@ -6624,7 +6731,9 @@ function sbsBar(h){
        ? '<span class="tip sbstip" aria-live="polite"></span>'
          + '<span class="bfsgrp"><button class="bfsb" type="button" data-bfs="-1" aria-label="Smaller text" title="Smaller text"' + (bfs <= BFS_MIN ? " disabled" : "") + '>&minus;</button><span class="bfsval" aria-live="polite">' + bfs + 'px</span><button class="bfsb" type="button" data-bfs="1" aria-label="Larger text" title="Larger text"' + (bfs >= BFS_MAX ? " disabled" : "") + '>+</button></span>'
          + btn(" szc", 'data-editbad="1" title="Edit the Went Wrong notes"', $("notesBad").hidden ? "Edit" : "Done", !$("notesBad").hidden)
-         + btn(" szc", 'data-copybad="1" title="Copy the Went Wrong notes"', "Copy", false) : "");
+         + btn(" szc", 'data-copybad="1" title="Copy the Went Wrong notes"', "Copy", false) : "")
+    + (half.sel === "good" && sbsOwner("good") === h
+       ? '<span class="tip sbstip" aria-live="polite"></span>' + btn(" szc", 'data-copygood="1" title="Copy the Went Well notes"', "Copy", false) : "");
 }
 
 /* ---------- Safe Zone Checker: Instagram Reels safe area drawn over the golden edit / generated video ----------
@@ -6668,7 +6777,7 @@ function sbsRender(pos){
   const v = V();
   /* what each half shows */
   const want = new Map();     /* element -> half */
-  let rubricHalf = -1, badHalf = -1, flagsHalf = -1;
+  let rubricHalf = -1, badHalf = -1, flagsHalf = -1, goodHalf = -1;
   HS().forEach(h => {
     const s = halves[h].sel, body = sbsBody(h), noteEl = body.querySelector(".sbsnote");
     const bar = sbsBarEl(h);
@@ -6685,8 +6794,9 @@ function sbsRender(pos){
     if (sbsOwner(s) !== h) msg = SBS_NAME[s] + " is showing on the " + (h ? "left" : "right") + ".";
     else if (s === "rubric") rubricHalf = h;
     else if (s === "bad") badHalf = h;
+    else if (s === "good") goodHalf = h;
     else if (s === "flags") flagsHalf = h;
-    const media = s !== "rubric" && s !== "bad" && s !== "flags";
+    const media = s !== "rubric" && s !== "bad" && s !== "flags" && s !== "good";
     let html = null;
     if (sbsOwner(s) === h && media && !hostOf(v, s) && sheet) html = sbsEmptyHTML(s);
     else if (sbsOwner(s) === h && media){ const el = hostOf(v, s); if (el) want.set(el, h); else msg = !sheet ? (sbsOwner("rubric") < 0 && h === 0 ? $("empty").textContent : "") : SBS_EMPTY[s]; }   /* before a CSV: the welcome text shows once */
@@ -6700,6 +6810,8 @@ function sbsRender(pos){
   else moveTo(rubricBox, $("rubricPark"));
   if (badHalf >= 0) moveTo($("badStage"), sbsBody(badHalf), sbsBody(badHalf).querySelector(".sbsnote"));
   else badHome();
+  if (goodHalf >= 0) moveTo($("goodStage"), sbsBody(goodHalf), sbsBody(goodHalf).querySelector(".sbsnote"));
+  else goodHome();
   if (flagsHalf >= 0){ moveTo($("flagsStage"), sbsBody(flagsHalf), sbsBody(flagsHalf).querySelector(".sbsnote")); renderFlags(); }
   else moveTo($("flagsStage"), $("flagsHome"));
   slots[viewKey] = rubricHalf >= 0 ? sbsBody(rubricHalf) : $("rubricPark");
@@ -6716,6 +6828,7 @@ function sbsRender(pos){
 }
 function sbsSave(){ try { if (viewKey === "tri") localStorage.setItem(TRI_STORE, JSON.stringify({ cols: triCols, halves: triHalves })); else localStorage.setItem(SBS_STORE, JSON.stringify(halves)); } catch (_) {} }
 function sbsPick(h, sel, clips){
+  if (viewKey === "sbs") h = sbsSide(sel);   /* each thing has its own side in Double View */
   const pos = readPos();
   const was = halves[h].sel, wasOwner = sbsOwner(sel) === h;
   halves[h].sel = sel; if (!(was === sel && wasOwner)) halves[h].at = ++sbsClock;
@@ -6729,6 +6842,8 @@ function sbsPick(h, sel, clips){
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.bfs){ setBFS(bfs + (+b.dataset.bfs) * BFS_STEP); return; }
     if (b.dataset.editbad){ editBadToggle(); return; }
+    if (b.dataset.copygood){ const t = $("notesGood").value.replace(/\s+$/, ""), tip = b.closest(".sbsbar").querySelector(".sbstip");
+      if (t) copyText(t, tip); else { tip.textContent = "Nothing to copy"; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.textContent = ""; }, 1300); } return; }
     if (b.dataset.copybad){ const t = $("notesBad").value.replace(/\s+$/, ""), tip = b.closest(".sbsbar").querySelector(".sbstip");
       if (t) copyText(t, tip); else { tip.textContent = "Nothing to copy"; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.textContent = ""; }, 1300); } return; }
     if (b.dataset.sz){ safeZone = !safeZone; try { localStorage.setItem("rr-safezone", safeZone ? "1" : "0"); } catch (_) {} sbsRender(); return; }
