@@ -21,7 +21,6 @@ h1{margin:0;font-size:18px;font-weight:600}
 .meta{color:var(--mut);font-size:13px}
 .fname{flex:0 1 auto;min-width:40px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .barrow > .btn,.barrow > a{flex:none}
-.dltip{font-size:13px;color:var(--mut)}
 @media (max-width:1800px){.fname{display:none}}   /* too little room beside the tabs; the name is on Download CSV's tooltip */
 .btn{all:unset;cursor:pointer;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--btn);font-weight:600;font-size:14px}
 .btn:hover{border-color:var(--mut)}
@@ -174,7 +173,7 @@ td::before{display:none}
 .notes{height:calc(100vh - 250px);min-height:260px;overflow:auto;resize:vertical;border-color:var(--line);background:var(--panel);padding:12px;line-height:1.5}
 .notes.solo{height:calc(100vh - 180px)}
 .nhead.top{margin-top:0}
-.sbsbody #notesBad{height:calc(100vh - 230px)}
+.sbsbody #notesBad,.sbsbody #notesGood{height:calc(100vh - 230px)}
 .btn.sq{padding:3px 12px;min-width:38px;text-align:center;font-size:18px;line-height:1.25}
 #pfsVal,#tsfsVal{min-width:46px;text-align:center}
 td.c-view{display:none}
@@ -589,7 +588,7 @@ td.id{width:64px}
     <label class="btn o-green" tabindex="0">Upload Source Clips<input id="upSrc" type="file" accept="video/*,.mov" multiple hidden></label>
     <label class="btn o-green" tabindex="0">Upload Golden Edit<input id="upGold" type="file" accept="video/*,.mov" hidden></label>
     <label class="btn o-green" tabindex="0">Upload Generated<input id="upGen" type="file" accept="video/*,.mov" hidden></label>
-    <button class="btn o-blue" id="dl" disabled title="Copy this task's row, from task_id to what_was_wrong, to paste into the Google Sheet with the row's number clicked. Shift+click copies only from prompt on.">Copy Task Values</button><span class="tip dltip" id="dlTip" aria-live="polite"></span>
+    <button class="btn o-blue" id="dl" disabled title="Copy this task's row, from task_id to what_was_wrong, to paste into the Google Sheet with the row's number clicked. Shift+click copies only from prompt on.">Copy Task Values</button>
     </div>
   </div>
 </header>
@@ -800,7 +799,7 @@ td.id{width:64px}
   <div class="split even">
     <div id="goodHome"><div class="stage" id="goodStage">
       <div class="nhead top"><label for="notesGood">Went Well</label>
-        <span class="nact"><span class="tip" id="gtip" aria-live="polite"></span><button class="btn" id="gcopy">Copy to clipboard</button></span></div>
+        <span class="nact"><span class="tip" id="gtip" aria-live="polite"></span><button class="btn" id="gedit" type="button" title="Edit the Went Well notes">Edit</button><button class="btn" id="gcopy">Copy to clipboard</button></span></div>
       <textarea id="notesGood" class="notes solo" spellcheck="false" placeholder="Write what the model did well (column AG, what_did_well)"></textarea>
     </div></div>
     <div id="badHome">
@@ -1207,7 +1206,8 @@ function renumber(t, sn){
   if (!Object.keys(map).length) return;
   const fix = txt => String(txt || "").replace(/\[([^\]\n]*)\]/g, (m, inner) => "[" + inner.replace(/\b([IE]\d+)\b/g, id => map[id.toUpperCase()] || id) + "]");
   ["good", "bad"].forEach(k => { if (t.text[k] != null) t.text[k] = fix(t.text[k]); });
-  flagsOf(t).forEach(f => { if (f.kind === "r" && f.id && map[f.id.toUpperCase()]){ f.id = map[f.id.toUpperCase()]; f.k = "r:" + f.id; } });
+  flagsOf(t).forEach(f => { if (f.kind === "r" && f.id && map[f.id.toUpperCase()]){ f.id = map[f.id.toUpperCase()]; f.k = "r:" + f.id; }
+    else if ((f.kind === "w" || f.kind === "g") && f.text){ const nt = fix(f.text); if (nt !== f.text){ f.text = nt; f.k = f.kind + ":" + nt; } } });
   flagsSave(); flagsRefresh();
   if (textOwner === t) noteViewsSet(t);
 }
@@ -1337,8 +1337,10 @@ async function copyRow(cells){
 }
 $("dl").addEventListener("click", async e => {
   /* a short word beside the button; the instructions go in the message bar under the header */
-  const tip = $("dlTip"), say = (m, ms, short) => { note(m); setTimeout(() => { if ($("msgTxt").textContent === m) note(""); }, ms || 8000);
-    tip.textContent = short || ""; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.textContent = ""; }, 2500); };
+  /* "Copied" shows on the button itself for a moment (the button keeps its width), so nothing sits beside it */
+  const btn = $("dl"), say = (m, ms, short) => { note(m); setTimeout(() => { if ($("msgTxt").textContent === m) note(""); }, ms || 8000);
+    if (!short) return; btn.style.minWidth = btn.offsetWidth + "px"; btn.style.boxSizing = "border-box"; btn.textContent = short;
+    clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = "Copy Task Values"; btn.style.minWidth = ""; }, 1800); };
   if (!sheet || !cur || cur.manual){ say("Open a task from the sheet first (Manual isn't in the sheet)."); return; }
   const missing = cur.rows.filter(r => r.id && !r.ev).map(r => r.id);
   if (missing.length && !confirm("These rows have no Pass/Fail yet: " + missing.slice(0, 12).join(", ") + (missing.length > 12 ? " and " + (missing.length - 12) + " more" : "") + ". Copy anyway?")) return;
@@ -1764,9 +1766,9 @@ function flagToggle(t, f){
 /* after flagging: the Flags tab takes the place of what you flagged from (the rubric or Went Wrong half), so the video
    in the other half stays in view, with the cursor in that flag's reason box */
 function flagOpen(k, fromEl){
-  const inRub = !!fromEl.closest("#rubricBox"), inBad = !!fromEl.closest("#badStage");
+  const inRub = !!fromEl.closest("#rubricBox"), inBad = !!fromEl.closest("#badStage"), inGood = !!fromEl.closest("#goodStage");
   if (!isView(curTab)) showTab("sbs");
-  const here = inRub ? sbsOwner("rubric") : inBad ? sbsOwner("bad") : -1;
+  const here = inRub ? sbsOwner("rubric") : inBad ? sbsOwner("bad") : inGood ? sbsOwner("good") : -1;
   const target = curTab === "tri" ? triCol("flags") : here >= 0 ? here : sbsOwner("flags") >= 0 ? sbsOwner("flags") : 1;
   if (sbsOwner("flags") !== target) sbsPick(target, "flags"); else renderFlags();
   const card = [...$("flagsStage").querySelectorAll(".fcard")].find(c => c.dataset.k === k); if (!card) return;
@@ -1777,12 +1779,14 @@ function flagOpen(k, fromEl){
 }
 /* order: rubric flags in row order, then Went Wrong flags in the order the lines appear */
 function flagsSorted(t){
-  const rows = t.rows, lines = ($("notesBad").value || "").split("\n").map(x => x.trim());
+  const rows = t.rows, lines = ($("notesBad").value || "").split("\n").map(x => x.trim()), glines = ($("notesGood").value || "").split("\n").map(x => x.trim());
+  /* rubric rows first, then Went Well lines, then Went Wrong lines */
   const pos = f => f.kind === "r" ? (() => { const i = rows.findIndex((r, n) => rowKey(r, n) === f.k); return i < 0 ? 5e5 : i; })()
-                                   : 1e6 + (() => { const i = lines.indexOf(f.text); return i < 0 ? 5e5 : i; })();
+                 : f.kind === "g" ? 1e6 + (() => { const i = glines.indexOf(f.text); return i < 0 ? 5e5 : i; })()
+                                   : 2e6 + (() => { const i = lines.indexOf(f.text); return i < 0 ? 5e5 : i; })();
   return flagsOf(t).slice().sort((a, b) => pos(a) - pos(b) || a.at - b.at);
 }
-const flagLabel = f => f.kind === "r" ? (f.id || f.k.slice(2)) : "Went Wrong";
+const flagLabel = f => f.kind === "r" ? (f.id || f.k.slice(2)) : f.kind === "g" ? "Went Well" : "Went Wrong";
 const flagPlain = f => flagLabel(f) + " \u2014 " + f.text + (f.why.trim() ? "\n" + f.why.trim() : "");
 /* rich text for Google Sheets: everything in one cell, line breaks kept inside it */
 const flagHTML = f => '<span>' + esc(flagLabel(f)) + " \u2014 " + esc(f.text) + '</span>'
@@ -1811,7 +1815,7 @@ function flagsRefresh(){
   rowEls().forEach((tr, n) => { const r = cur.rows[n], b = tr.querySelector(".flagb"); if (!r || !b) return; const on = flagHas(cur, rowKey(r, n));
     b.classList.toggle("on", on); b.querySelector("span").textContent = on ? "Flagged" : "Flag"; tr.classList.toggle("flagged", on); });
   /* Went Wrong line buttons */
-  const ta = $("notesBad"); if (ta.hidden) renderNoteView(ta);
+  ["notesBad", "notesGood"].forEach(id => { const ta = $(id); if (ta.hidden) renderNoteView(ta); });
   /* tab label + panel */
   if (isView(curTab)) HS().forEach(h => { const b = sbsBarEl(h).querySelector('button[data-sel="flags"]'); if (b){ const n = flagsOf(cur).length; b.textContent = "Flags" + (n ? " (" + n + ")" : ""); } });
   renderFlags();
@@ -1820,12 +1824,12 @@ function renderFlags(){
   const st = $("flagsStage"); if (!st || st.parentNode === $("flagsHome")) return;
   if (!cur){ st.innerHTML = '<div class="fempty">Open a task to see its flags.</div>'; return; }
   const list = flagsSorted(cur);
-  if (!list.length){ st.innerHTML = '<div class="fhead"><b>Flags</b></div><div class="fempty">No flags for this task yet. Use the <b>Flag</b> button on a rubric row or at the end of a Went Wrong line, then note what\u2019s wrong here and copy it for the sheet. Flags stay in this browser and are never added to the downloaded CSV.</div>'; return; }
+  if (!list.length){ st.innerHTML = '<div class="fhead"><b>Flags</b></div><div class="fempty">No flags for this task yet. Use the <b>Flag</b> button on a rubric row or beside a Went Well or Went Wrong line, then note what\u2019s wrong here and copy it for the sheet. Flags stay in this browser and are never added to the downloaded CSV.</div>'; return; }
   st.innerHTML = '<div class="fhead"><b>' + list.length + ' flag' + (list.length === 1 ? "" : "s") + ' \u00b7 this task</b><span class="fhbtns"><span class="tip" aria-live="polite"></span><button class="fbtn" type="button" data-fact="all">Copy all</button></span></div>'
     + list.map(f => '<div class="fcard" data-k="' + escA(f.k) + '"><div class="fsrc">'
-        + (f.kind === "r" && f.id ? '<span class="ftag tslink" data-row="' + escA(f.id) + '" title="Show this row">' + FLAG_SVG + ' Rubric ' + esc(f.id) + '</span>' : '<span class="ftag">' + FLAG_SVG + ' ' + esc(f.kind === "r" ? "Rubric " + flagLabel(f) : "Went Wrong") + '</span>')
+        + (f.kind === "r" && f.id ? '<span class="ftag tslink" data-row="' + escA(f.id) + '" title="Show this row">' + FLAG_SVG + ' Rubric ' + esc(f.id) + '</span>' : '<span class="ftag">' + FLAG_SVG + ' ' + esc(f.kind === "r" ? "Rubric " + flagLabel(f) : flagLabel(f)) + '</span>')
         + '<button class="fbtn quiet" type="button" data-fact="rm">Remove</button></div>'
-        + '<div class="fquote' + (f.kind === "w" ? ' ww" style="font-size:' + bfs + 'px' : "") + '">' + linkify(f.text) + (f.kind === "r" && f.ts ? '<span class="fts"><span class="fl">Timestamps:</span> ' + linkify(f.ts) + '</span>' : "") + '</div>'
+        + '<div class="fquote' + (f.kind === "w" || f.kind === "g" ? ' ww" style="font-size:' + bfs + 'px' : "") + '">' + linkify(f.text) + (f.kind === "r" && f.ts ? '<span class="fts"><span class="fl">Timestamps:</span> ' + linkify(f.ts) + '</span>' : "") + '</div>'
         + '<textarea class="fwhy" rows="1" spellcheck="true" placeholder="What\u2019s wrong?"></textarea>'
         + '<div class="fbtns"><span class="tip" aria-live="polite"></span><button class="fbtn" type="button" data-fact="copy">Copy</button></div></div>').join("");
   st.querySelectorAll(".fcard").forEach(c => { const f = list.find(x => x.k === c.dataset.k), ta = c.querySelector(".fwhy"); ta.value = f.why; fitWhy(ta); });
@@ -1851,11 +1855,13 @@ $("flagsStage").addEventListener("click", e => {
    Follows the rubric top to bottom, left to right within a row (like the preloaders), skipping rows the filter hides.
    While Went Wrong is on screen (Side by Side half or Verdicts), it goes through Went Wrong's generated-video
    moments ("4.00-6.20s") instead. Clicking a timestamp yourself moves the position there, so R carries on from it. */
-const wwShown = () => curTab === "verdicts" || (isView(curTab) && sbsOwner("bad") >= 0);
+const wwShown = () => curTab === "verdicts" || (isView(curTab) && (sbsOwner("bad") >= 0 || sbsOwner("good") >= 0));
+/* the notes E / R step through: Went Wrong when it's on screen, otherwise Went Well */
+function wwTa(){ try { return isView(curTab) && sbsOwner("bad") < 0 && sbsOwner("good") >= 0 ? $("notesGood") : $("notesBad"); } catch (_) { return $("notesBad"); } }
 function tsItems(mode){
   if (!cur) return [];
   if (mode === "ww"){
-    const out = [], txt = $("notesBad").value || "";
+    const out = [], txt = wwTa().value || "";
     txt.replace(NOTE_RE, (m, clip, a, b, rid, one) => { if (a != null && !clip) out.push({ gen: +a, end: +b }); else if (one != null) out.push({ gen: +one, end: null }); return m; });
     return out;
   }
@@ -1870,7 +1876,7 @@ function tsMark(mode, it){
   document.querySelectorAll(".chip.kcur, .tslink.kcur").forEach(el => el.classList.remove("kcur"));
   if (!it) return;
   if (mode === "ww"){
-    const view = $("notesBad")._view; if (!view) return;
+    const view = wwTa()._view; if (!view) return;
     const link = [...view.querySelectorAll(".tslink[data-gen]")].find(b => +b.dataset.gen === it.gen && (b.dataset.end ? +b.dataset.end : null) === it.end);
     if (link) link.classList.add("kcur");
     return;
@@ -1890,7 +1896,7 @@ function tsSet(mode, i){ if (cur){ cur.kpos = cur.kpos || {}; cur.kpos[mode] = i
 function tsStep(dir){
   if (!cur) return;
   const mode = wwShown() ? "ww" : "rub", list = tsItems(mode);
-  if (!list.length){ flash(mode === "ww" ? "Went Wrong has no generated-video timestamps (like 4.00-6.20s or 4.20)." : "This task's rubric has no timestamps" + (rfilter !== "all" ? " in the rows shown." : ".")); return; }
+  if (!list.length){ flash(mode === "ww" ? (wwTa().id === "notesGood" ? "Went Well" : "Went Wrong") + " has no generated-video timestamps (like 4.00-6.20s or 4.20)." : "This task's rubric has no timestamps" + (rfilter !== "all" ? " in the rows shown." : ".")); return; }
   cur.kpos = cur.kpos || {};
   const was = cur.kpos[mode];
   let i = (was == null || was < 0) ? 0 : Math.min(was, list.length - 1) + dir;   /* nothing played yet: E and R both start at the first */
@@ -1898,7 +1904,7 @@ function tsStep(dir){
   cur.kpos[mode] = i;
   const it = list[i];
   tsMark(mode, it);
-  if (mode === "ww") viewGen(it.gen, halfOf($("notesBad")._view), it.end);
+  if (mode === "ww") viewGen(it.gen, halfOf(wwTa()._view), it.end);
   else { warmFocus(it.row); viewSpec(it.spec); }
 }
 
@@ -6736,7 +6742,10 @@ function sbsBar(h){
          + btn(" szc", 'data-editbad="1" title="Edit the Went Wrong notes"', $("notesBad").hidden ? "Edit" : "Done", !$("notesBad").hidden)
          + btn(" szc", 'data-copybad="1" title="Copy the Went Wrong notes"', "Copy", false) : "")
     + (half.sel === "good" && sbsOwner("good") === h
-       ? '<span class="tip sbstip" aria-live="polite"></span>' + btn(" szc", 'data-copygood="1" title="Copy the Went Well notes"', "Copy", false) : "");
+       ? '<span class="tip sbstip" aria-live="polite"></span>'
+         + '<span class="bfsgrp"><button class="bfsb" type="button" data-bfs="-1" aria-label="Smaller text" title="Smaller text"' + (bfs <= BFS_MIN ? " disabled" : "") + '>&minus;</button><span class="bfsval" aria-live="polite">' + bfs + 'px</span><button class="bfsb" type="button" data-bfs="1" aria-label="Larger text" title="Larger text"' + (bfs >= BFS_MAX ? " disabled" : "") + '>+</button></span>'
+         + btn(" szc", 'data-editgood="1" title="Edit the Went Well notes"', $("notesGood").hidden ? "Edit" : "Done", !$("notesGood").hidden)
+         + btn(" szc", 'data-copygood="1" title="Copy the Went Well notes"', "Copy", false) : "");
 }
 
 /* ---------- Safe Zone Checker: Instagram Reels safe area drawn over the golden edit / generated video ----------
@@ -6840,11 +6849,12 @@ function sbsPick(h, sel, clips){
   sbsSave(); sbsRender(pos);   /* sbsRender pauses only the videos that leave the screen */
 }
 [["sbs", 0], ["sbs", 1], ["tri", 0], ["tri", 1], ["tri", 2]].forEach(([vk, h]) => {
-  $(vk + "Bar" + h).addEventListener("mousedown", e => { if (e.target.closest("[data-editbad]")) e.preventDefault(); });   /* keep the text focused so Done can close it */
+  $(vk + "Bar" + h).addEventListener("mousedown", e => { if (e.target.closest("[data-editbad], [data-editgood]")) e.preventDefault(); });   /* keep the text focused so Done can close it */
   $(vk + "Bar" + h).addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.bfs){ setBFS(bfs + (+b.dataset.bfs) * BFS_STEP); return; }
     if (b.dataset.editbad){ editBadToggle(); return; }
+    if (b.dataset.editgood){ editGoodToggle(); return; }
     if (b.dataset.copygood){ const t = $("notesGood").value.replace(/\s+$/, ""), tip = b.closest(".sbsbar").querySelector(".sbstip");
       if (t) copyText(t, tip); else { tip.textContent = "Nothing to copy"; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.textContent = ""; }, 1300); } return; }
     if (b.dataset.copybad){ const t = $("notesBad").value.replace(/\s+$/, ""), tip = b.closest(".sbsbar").querySelector(".sbstip");
@@ -7040,14 +7050,15 @@ function openLink(b, el){
 function renderNoteView(ta){
   const view = ta._view, txt = ta.value; if (!view) return;
   let html;
-  if (ta.id === "notesBad" && cur){                                         /* Went Wrong: each line gets a flag in a left margin (hanging indent) */
+  if ((ta.id === "notesBad" || ta.id === "notesGood") && cur){              /* Went Wrong / Went Well: each line gets a flag in a left margin (hanging indent) */
+    const pre = ta.id === "notesGood" ? "g:" : "w:";
     html = txt.split("\n").map(line => {
-      const on = line.trim() && flagHas(cur, "w:" + line.trim());
+      const on = line.trim() && flagHas(cur, pre + line.trim());
       return '<span class="wwline' + (line.trim() ? "" : " blank") + '">' + (line.trim() ? '<button type="button" class="wwflag' + (on ? " on" : "") + '" aria-label="' + (on ? "Unflag" : "Flag") + ' this line" title="' + (on ? "Flagged (click to unflag)" : "Flag this line") + '">' + FLAG_SVG + '</button>' : "") + linkify(line) + '</span>';
     }).join('<span class="wwnl">\n</span>');                             /* the line breaks stay in the text (hidden), so clicking still edits at the right spot */
   } else html = linkify(txt);
   view.innerHTML = txt ? html : '<span class="ph">' + esc(ta.placeholder) + '</span>';
-  if (ta.id === "notesBad" && cur && cur.kpos && cur.kpos.ww != null && typeof tsItems === "function"){ const it = tsItems("ww")[cur.kpos.ww]; if (it) tsMark("ww", it); }
+  if (ta === wwTa() && cur && cur.kpos && cur.kpos.ww != null && typeof tsItems === "function"){ const it = tsItems("ww")[cur.kpos.ww]; if (it) tsMark("ww", it); }
 }
 function renderNoteViews(){ if (!LINKED) return; LINKED.forEach(id => { const ta = $(id); if (ta.hidden) renderNoteView(ta); }); liveUpdate(); }
 function caretOffset(view, x, y){
@@ -7112,6 +7123,8 @@ function viewRow(id, avoid = -1){
 }
 /* Went Wrong's Edit button (Side by Side bar and the Verdicts header): Edit opens the text for editing, Done closes it */
 function editBadToggle(){ const ta = $("notesBad"); if (ta.hidden) ta._edit(); else ta.blur(); }
+function editGoodToggle(){ const ta = $("notesGood"); if (ta.hidden) ta._edit(); else ta.blur(); }
+function editGoodLabels(){ const on = !$("notesGood").hidden; document.querySelectorAll("[data-editgood], #gedit").forEach(b => { b.textContent = on ? "Done" : "Edit"; b.classList.toggle("on", on); if (b.closest(".sub")) b.closest(".sub").classList.toggle("on", on); }); }
 function editBadLabels(){ const on = !$("notesBad").hidden; document.querySelectorAll("[data-editbad], #bedit").forEach(b => { b.textContent = on ? "Done" : "Edit"; b.classList.toggle("on", on); if (b.closest(".sub")) b.closest(".sub").classList.toggle("on", on); }); }
 LINKED.forEach(id => {
   const ta = $(id), view = document.createElement("div");
@@ -7128,15 +7141,15 @@ LINKED.forEach(id => {
     const b = e.target.closest(".tslink");
     const fb = e.target.closest(".wwflag");
     if (fb){                                                               /* flag the line it starts */
-      const line = (fb.closest(".wwline").textContent || "").trim();
-      if (line && flagToggle(cur, { k: "w:" + line, kind: "w", text: line })) flagOpen("w:" + line, view);
+      const line = (fb.closest(".wwline").textContent || "").trim(), kd = id === "notesGood" ? "g" : "w";
+      if (line && flagToggle(cur, { k: kd + ":" + line, kind: kd, text: line })) flagOpen(kd + ":" + line, view);
       return;
     }
     if (b){
-      if (b.dataset.gen != null && id === "notesBad"){ const end = b.dataset.end ? +b.dataset.end : null, list = tsItems("ww"), i = list.findIndex(x => x.gen === +b.dataset.gen && x.end === end); if (i >= 0){ tsSet("ww", i); tsMark("ww", list[i]); } }
+      if (b.dataset.gen != null && ta === wwTa()){ const end = b.dataset.end ? +b.dataset.end : null, list = tsItems("ww"), i = list.findIndex(x => x.gen === +b.dataset.gen && x.end === end); if (i >= 0){ tsSet("ww", i); tsMark("ww", list[i]); } }
       openLink(b, view); return;
     }
-    if (id === "notesBad") return;                                         /* Went Wrong edits only through its Edit button (misclicks near links) */
+    if (id === "notesBad" || id === "notesGood") return;                  /* Went Wrong and Went Well edit only through their Edit button (misclicks near links and flags) */
     const sel = window.getSelection(); if (sel && !sel.isCollapsed && view.contains(sel.anchorNode)) return;   /* selecting text to copy */
     edit(caretOffset(view, e.clientX, e.clientY));
   });
@@ -7145,7 +7158,7 @@ LINKED.forEach(id => {
     if (e.target.classList.contains("tslink") && (e.key === "Enter" || e.key === " ")){ e.preventDefault(); e.target.click(); return; }
     if (e.target === view && (e.key === "Enter" || e.key === "F2")){ e.preventDefault(); edit(ta.value.length); }
   });
-  ta.addEventListener("focus", () => { if (id === "notesBad") editBadLabels(); });
+  ta.addEventListener("focus", () => { if (id === "notesBad") editBadLabels(); if (id === "notesGood") editGoodLabels(); });
   ta.addEventListener("blur", () => {
     renderNoteView(ta);
     if (ta.style.height) view.style.height = ta.style.height;
@@ -7153,11 +7166,14 @@ LINKED.forEach(id => {
     ta.hidden = true; view.hidden = false; view.scrollTop = st;
     liveUpdate();
     if (id === "notesBad") editBadLabels();
+    if (id === "notesGood") editGoodLabels();
   });
   renderNoteView(ta);
 });
 $("bedit").addEventListener("mousedown", e => e.preventDefault());
 $("bedit").addEventListener("click", editBadToggle);
+$("gedit").addEventListener("mousedown", e => e.preventDefault());
+$("gedit").addEventListener("click", editGoodToggle);
 fitPanes();
 
 /* ---------- rubric filter (in the rubric header beside Side by Side / Prompt / Multi-Take; the Rubric tab always shows every row) ---------- */
@@ -7190,7 +7206,7 @@ var BFS_MIN = 11, BFS_MAX = 28, BFS_STEP = 1, bfs = 14;   /* var: the Side by Si
 try { const n = +localStorage.getItem("rr-bfs"); if (n >= BFS_MIN && n <= BFS_MAX) bfs = n; } catch (_) {}
 function setBFS(n){
   bfs = Math.min(BFS_MAX, Math.max(BFS_MIN, n));
-  $("notesBad").style.fontSize = bfs + "px"; if ($("notesBad")._view) $("notesBad")._view.style.fontSize = bfs + "px";
+  ["notesBad", "notesGood"].forEach(id => { $(id).style.fontSize = bfs + "px"; if ($(id)._view) $(id)._view.style.fontSize = bfs + "px"; });
   document.querySelectorAll("#flagsStage .fquote.ww").forEach(q => { q.style.fontSize = bfs + "px"; });
   try { localStorage.setItem("rr-bfs", String(bfs)); } catch (_) {}
   document.querySelectorAll(".sbsbar .bfsval").forEach(x => { x.textContent = bfs + "px"; });
