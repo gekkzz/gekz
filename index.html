@@ -151,7 +151,7 @@ input[type=range]{accent-color:#8ab4f8}
 .rnone{display:none;padding:28px 16px;text-align:center;color:var(--mut);font-size:14px}
 #rubricBox.compact .rnone.show{display:block}
 td::before{display:none}
-.compact .rhead{display:flex}
+.compact .rhead{display:none}   /* the rubric's filter / score bar is hidden: the score is in the task bar above */
 .compact thead{display:none}
 .compact table,.compact tbody{display:block;min-width:0;width:auto}
 .compact tr{display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 8px;padding:12px 10px;border-bottom:1px solid var(--line)}
@@ -478,6 +478,7 @@ textarea.notes[hidden],.notesview[hidden]{display:none !important}
 .tscore{display:inline-flex;align-items:baseline;gap:8px;margin-right:4px}
 .tscore b{font-size:16px}
 .tscore .sheetsc{color:#d4a72c;font-size:12px}
+.tscore .scsub,.tscore .sheetsc{display:none}   /* just the score: no "27 of 27 graded" */
 /* laptop screens (961-1440 px wide): the same rows as on a wide screen, each kept on one line by tightening the
    spacing and type a little. Wider screens are untouched; phones (960 and under) keep their own layout. */
 @media (min-width:961px) and (max-width:1440px){
@@ -7322,7 +7323,7 @@ fitPanes();
 /* ---------- rubric filter (in the rubric header beside Side by Side / Prompt / Multi-Take; the Rubric tab always shows every row) ---------- */
 var RFILTERS = [["all", "All", () => true], ["pass", "Passes", r => r.ev === "p"], ["fail", "Fails", r => r.ev === "f"], ["ts", "Timestamps", r => (r.ts || "").split(";").some(x => parseTs(x.trim()))]];
 var rfilter = "all";   /* var: draw() can run before this line */
-try { const f = localStorage.getItem("rr-rfilter"); if (RFILTERS.some(x => x[0] === f)) rfilter = f; } catch (_) {}
+/* the filter buttons are hidden, so the rubric always shows every row (a filter saved earlier isn't brought back) */
 function applyFilter(){
   const box = document.querySelector(".rfilter"); if (!box || !RFILTERS) return;
   const rows = cur ? cur.rows : [], test = (RFILTERS.find(x => x[0] === rfilter) || RFILTERS[0])[2];
