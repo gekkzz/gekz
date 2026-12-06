@@ -517,8 +517,8 @@ td.kind .kindb{margin-top:5px}
 .kindb.E{color:#f0883e;border-color:#7a4a22}
 .kindb:hover{filter:brightness(1.2);background:rgba(255,255,255,.06)}
 .kindb::after{content:" \21C4";opacity:.7}   /* the swap arrows: click to switch positive / negative */
-/* the verdict's reason (below the timestamps) is hidden for now; it's still kept and copied with the task's values */
-td.c-why{display:none !important}
+.whynote{font-size:12.5px;color:#e3b341;margin-top:4px;line-height:1.35}
+.whynote.busy{color:var(--mut)}
 .kindb:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 td.c-ts{min-width:220px;max-width:300px}
 td.c-why{min-width:240px;max-width:360px}
@@ -1125,7 +1125,7 @@ function draw(){
       <td class="crit" data-label="Criterion">${t("crit")}</td>
       <td class="c-ts" data-label="Timestamps">${t("ts", "No timestamps")}<div class="chips">${chipsHTML(r, n)}</div></td>
       <td class="c-ev"><div class="ev"><button class="p${r.ev==="p"?" on":""}" data-n="${n}" data-v="p">Pass</button><button class="f${r.ev==="f"?" on":""}" data-n="${n}" data-v="f">Fail</button></div></td>
-      <td class="c-why" data-label="Reason">${t("why", "Reason for the verdict")}</td>
+      <td class="c-why" data-label="Reason">${t("why", "Reason for the verdict")}${whyNote(r)}</td>
       <td class="act"><button class="flagb${flagHas(cur, rowKey(r, n)) ? " on" : ""}" data-n="${n}" title="Flag this row (copied from the Flags tab)">${FLAG_SVG}<span>${flagHas(cur, rowKey(r, n)) ? "Flagged" : "Flag"}</span></button><button class="del" data-n="${n}" aria-label="Delete row ${escA(r.id || n + 1)}">Delete</button></td></tr>`;
   }).join("");
   document.querySelectorAll("#body textarea").forEach(a => { a.value = rowOf(a)[a.dataset.k] || ""; fit(a); mark(a); });
@@ -1143,7 +1143,7 @@ function score(){
   document.querySelectorAll(".scoreV").forEach(el => { el.textContent = pct; el.classList.remove("sc-low", "sc-mid", "sc-high"); if (band) el.classList.add(band); });
   document.querySelectorAll(".subV").forEach(el => { el.textContent = s.graded + " of " + s.total + " graded"; });
   const sheetPct = sc(cur.n, "score").trim();
-  $("sheetSc").textContent = sheetPct && sheetPct !== pct ? "sheet says " + sheetPct : "";
+  $("sheetSc").textContent = "";   /* the sheet's own score isn't shown beside it (it's the score before your changes) */
   $("sheetSc").title = sheetPct && sheetPct !== pct ? "The score in the sheet (column R) differs from the score worked out from the weights and verdicts." : "";
 }
 
@@ -1157,7 +1157,7 @@ $("body").addEventListener("input", e => {
   if (k === "crit") polarityWatch(r, a);
   if (k === "ts"){ a.parentElement.querySelector(".chips").innerHTML = chipsHTML(r, +a.dataset.n); applyFilter(); liveUpdate(); }
 });
-$("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") e.target._undoOpen = false; });
+$("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA"){ e.target._undoOpen = false; if (e.target.dataset.k === "why"){ const r = rowOf(e.target); if (r) reasonDone(r); } } });
 window.addEventListener("resize", () => document.querySelectorAll("#body textarea").forEach(fit));
 window.addEventListener("beforeunload", () => { saveNow(); });   /* edits are autosaved in this browser, so no leave warning */
 function textsChanged(){ return tasks.some(t => Object.keys(TEXTS).some(k => t.text[k] !== sc(t.n, k))); }
@@ -1182,7 +1182,7 @@ $("body").addEventListener("click", e => {
   if (b.classList.contains("kindb")){ switchKind(n); return; }
   if (b.dataset.v){
     const r = cur.rows[n]; if (r.ev === b.dataset.v) return;   /* every row keeps a verdict in the sheet */
-    pushUndo({ type: "mark", r, before: r.ev }); r.ev = b.dataset.v; dirty = true; scheduleSave(); draw();
+    const was = r.ev; pushUndo({ type: "mark", r, before: r.ev }); r.ev = b.dataset.v; dirty = true; scheduleSave(); verdictFlip(r, was, r.ev); draw(); verdictFocus(r);
   }
 });
 
@@ -1206,6 +1206,7 @@ function renumber(t, sn){
   if (!Object.keys(map).length) return;
   const fix = txt => String(txt || "").replace(/\[([^\]\n]*)\]/g, (m, inner) => "[" + inner.replace(/\b([IE]\d+)\b/g, id => map[id.toUpperCase()] || id) + "]");
   ["good", "bad"].forEach(k => { if (t.text[k] != null) t.text[k] = fix(t.text[k]); });
+  t.rows.forEach(r => { const st = noteState.get(r); if (st && st.stash){ const s = st.stash; s.added = fix(s.added); s.originals.forEach(o => { o.orig = fix(o.orig); if (o.now != null) o.now = fix(o.now); }); } });
   flagsOf(t).forEach(f => { if (f.kind === "r" && f.id && map[f.id.toUpperCase()]){ f.id = map[f.id.toUpperCase()]; f.k = "r:" + f.id; }
     else if ((f.kind === "w" || f.kind === "g") && f.text){ const nt = fix(f.text); if (nt !== f.text){ f.text = nt; f.k = f.kind + ":" + nt; } } });
   flagsSave(); flagsRefresh();
@@ -1256,6 +1257,121 @@ function flashRow(r){
   tr.classList.add("flashrow"); setTimeout(() => tr.classList.remove("flashrow"), 1500);
 }
 
+/* ---------- verdict flips keep Went Well / Went Wrong in step ----------
+   Changing a row from Pass to Fail moves it from Went Well to Went Wrong (Fail to Pass, the other way). Once you've
+   written why in the row's reason box and clicked away, Claude writes the new entry in the notes' own style from the
+   criterion and your reason, tagged with the row's ID and its source timestamps ("[I1, Clip 1 0:08.77-0:13.28]"; no
+   "out" times). Entries that covered this row together with others lose it from their tag and get their wording
+   trimmed; an entry only about this row is taken out. What was there before is kept, so flipping the row back puts the
+   old entries back exactly. Without the password (or if Claude can't be reached) your reason itself becomes the entry
+   and shared entries only lose the ID from their tag. */
+const noteState = new WeakMap();                       /* row -> { pending, stash, busy } */
+const nsOf = r => { let s = noteState.get(r); if (!s){ s = {}; noteState.set(r, s); } return s; };
+const NOTE_TAG = /^\s*\[([^\]\n]*)\]\s*/;
+const lineIds = line => { const m = NOTE_TAG.exec(line || ""); return m ? m[1].split(",").map(x => x.trim().toUpperCase()).filter(x => /^[IE]\d+$/.test(x)) : []; };
+const lineProse = line => String(line || "").replace(NOTE_TAG, "");
+function tagFor(r){
+  const ts = (r.ts || "").split(";").map(x => x.trim()).filter(x => x && !/^out\b/i.test(x));
+  return "[" + [(r.id || "").trim()].concat(ts).join(", ") + "]";
+}
+const sideName = k => k === "good" ? "Went Well" : "Went Wrong";
+function whyNote(r){
+  const st = noteState.get(r); if (!st) return "";
+  if (st.busy) return '<div class="whynote busy">Updating Went Well and Went Wrong…</div>';
+  if (st.pending) return '<div class="whynote">Write why it ' + (st.pending.after === "f" ? "fails" : "passes") + " here, then click away: " + sideName(st.pending.after === "f" ? "bad" : "good") + " updates from it.</div>";
+  return "";
+}
+function verdictFlip(r, before, after){
+  if (!cur || before === after || !(r.id || "").trim()) return;
+  const st = nsOf(r);
+  if (st.stash && st.stash.fromEv === after){ revertStash(r, st.stash); st.stash = null; st.pending = null;
+    flash((r.id || "").trim() + " is back to " + (after === "p" ? "Pass" : "Fail") + ": its " + sideName(after === "p" ? "good" : "bad") + " entries are back as they were."); return; }
+  if (!after || (st.pending && st.pending.before === after)){ st.pending = null; return; }   /* flipped back before the notes changed: nothing to do */
+  st.pending = { before, after, reasonAt: r.why || "" };
+}
+/* after a flip: the cursor goes to the reason box with the old reason selected, ready to be written over */
+function verdictFocus(r){
+  const st = noteState.get(r); if (!st || !st.pending) return;
+  const tr = rowEls()[cur.rows.indexOf(r)], a = tr && tr.querySelector('textarea[data-k="why"]'); if (!a) return;
+  a.focus(); a.select();
+}
+async function reasonDone(r){
+  const st = noteState.get(r); if (!st || st.busy) return;
+  const why = (r.why || "").trim();
+  if (st.pending){ if (!why || r.why === st.pending.reasonAt) return; await applyFlip(r); return; }
+  if (st.stash && why && r.why !== st.stash.reasonUsed) await applyFlip(r, true);   /* reason rewritten later: the entry follows */
+}
+function lineSlot(lines, r){
+  /* the new entry goes after the last entry about a row that comes before this one in the rubric */
+  const rx = cur.rows.indexOf(r), at = id => cur.rows.findIndex(x => (x.id || "").trim().toUpperCase() === id);
+  let best = -1, bestAt = -1;
+  lines.forEach((l, j) => { const ix = lineIds(l).map(at).filter(i => i >= 0); if (!ix.length) return; const m = Math.min(...ix); if (m < rx && m > bestAt){ best = j; bestAt = m; } });
+  return best + 1;
+}
+async function notesAsk(r, toSide, rewrites, oldReason){
+  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for). Cancel to use your reason as the note as it is:"); if (v) tcPass = v; }
+  if (!tcPass) return null;
+  const examples = (cur.text[toSide] || "").split("\n").map(x => lineProse(x).trim()).filter(Boolean).slice(0, 8);   /* prose only: the page adds the tags */
+  try {
+    const res = await fetch("/api/notes", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass },
+      body: JSON.stringify({ prompt: cur.text.prompt || sc(cur.n, "prompt"), row: { id: r.id, kind: r.kind, crit: r.crit, ts: r.ts, verdict: r.ev === "f" ? "fail" : "pass", reason: r.why, old_reason: oldReason }, examples, rewrites }) });
+    if (res.status === 401){ tcPass = ""; flash("Wrong password: the note uses your reason as it is. Flip the verdict again to retry with Claude."); return null; }
+    if (res.status === 404){ flash("api/notes.js isn't on the site yet: the note uses your reason as it is."); return null; }
+    const d = await res.json().catch(() => ({})); if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
+    return d.report;
+  } catch (e) { flash("Claude couldn't write the note (" + (e.message || e) + "): your reason is used as it is."); return null; }
+}
+async function applyFlip(r, reword){
+  const t = cur, st = nsOf(r), id = (r.id || "").trim().toUpperCase();
+  const after = r.ev, fromSide = after === "f" ? "good" : "bad", toSide = after === "f" ? "bad" : "good";
+  saveTexts();
+  const fromLines = (t.text[fromSide] || "").split("\n");
+  /* a reworded reason only rewrites the new entry; the first time, the other list's entries about this row change too */
+  const hits = reword ? [] : fromLines.map((l, i) => ({ i, l, ids: lineIds(l) })).filter(x => x.ids.includes(id));
+  const multis = hits.filter(x => x.ids.length > 1);
+  const oldReason = reword ? (st.stash && st.stash.reasonUsed) || "" : (st.pending && st.pending.reasonAt) || "";
+  st.busy = true; draw();
+  const rep = await notesAsk(r, toSide, multis.map(x => ({ i: x.i, text: lineProse(x.l) })), oldReason);
+  st.busy = false;
+  if (cur !== t){ return; }
+  saveTexts();
+  const entry = lineProse((rep && rep.entry) || r.why).trim().replace(/\s+/g, " "), line = tagFor(r) + " " + entry;
+  const rw = {}; ((rep && rep.rewrites) || []).forEach(x => { rw[x.i] = lineProse(String(x.text || "")).trim().replace(/\s+/g, " "); });
+  let to = (t.text[toSide] || "").split("\n");
+  if (reword && st.stash){
+    const k = to.indexOf(st.stash.added); if (k >= 0) to[k] = line; else to.splice(lineSlot(to, r), 0, line);
+    st.stash.added = line; st.stash.reasonUsed = r.why;
+  } else {
+    let from = (t.text[fromSide] || "").split("\n");
+    const originals = [];
+    hits.forEach(x => {                                  /* found again by their text, in case the notes were edited meanwhile */
+      const k = from.indexOf(x.l); if (k < 0) return;
+      if (x.ids.length === 1){ originals.push({ idx: k, orig: x.l, now: null }); from[k] = null; return; }
+      const m = NOTE_TAG.exec(x.l), tag = m[1].split(",").map(s => s.trim()).filter(s => s.toUpperCase() !== id).join(", ");
+      const now = "[" + tag + "] " + (rw[x.i] || lineProse(x.l)); originals.push({ idx: k, orig: x.l, now }); from[k] = now;
+    });
+    from = from.filter(l => l !== null);
+    to.splice(lineSlot(to, r), 0, line);
+    t.text[fromSide] = from.join("\n");
+    st.stash = { fromEv: st.pending ? st.pending.before : (after === "f" ? "p" : "f"), toEv: after, fromSide, toSide, originals, added: line, reasonUsed: r.why };
+    st.pending = null;
+  }
+  t.text[toSide] = to.join("\n");
+  noteViewsSet(t); dirty = true; scheduleSave(); draw();
+  flash((r.id || "").trim() + (after === "f" ? " moved to Went Wrong" : " moved to Went Well") + (rep ? "" : " (with your reason as the note)") + ".");
+}
+function revertStash(r, s){
+  saveTexts();
+  const from = (cur.text[s.fromSide] || "").split("\n");
+  s.originals.slice().sort((a, b) => b.idx - a.idx).forEach(o => {
+    if (o.now !== null){ const k = from.indexOf(o.now); if (k >= 0) from[k] = o.orig; else from.splice(Math.min(o.idx, from.length), 0, o.orig); }
+    else from.splice(Math.min(o.idx, from.length), 0, o.orig);
+  });
+  const to = (cur.text[s.toSide] || "").split("\n"), k = to.indexOf(s.added); if (k >= 0) to.splice(k, 1);
+  cur.text[s.fromSide] = from.join("\n"); cur.text[s.toSide] = to.join("\n");
+  noteViewsSet(cur); dirty = true; scheduleSave();
+}
+
 /* ---------- undo (per task) ---------- */
 const UNDO_MAX = 300;
 function updUndo(){ const has = !!(cur && cur.undo.length); ["undo", "undo2"].forEach(id => { $(id).disabled = !has; }); }
@@ -1271,7 +1387,7 @@ function undo(){
   } else if (st.type === "edit"){
     st.r[st.k] = st.before;
   } else if (st.type === "mark"){
-    st.r.ev = st.before;
+    const was = st.r.ev; st.r.ev = st.before; verdictFlip(st.r, was, st.before);
   } else if (st.type === "kind"){
     const i = cur.rows.indexOf(st.r); if (i >= 0) cur.rows.splice(i, 1);
     st.r.kind = st.before.kind; st.r.id = st.before.id;
