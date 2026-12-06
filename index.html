@@ -2773,6 +2773,39 @@ async function tsEncode(fr, prog){
 }
 
 /* the whole file, read through the streaming worker in pieces (it answers one range at a time) */
+/* a whole video as a Blob built from its 16 MB pieces: never one block of memory, so files over 2 GB (an hour of 4K
+   phone footage) work. Browsers refuse a single ArrayBuffer that big ("exceeds the supported range"). */
+/* the last few videos read whole from MEGA stay available to the other tools in this tab (the browser keeps their
+   data on disk, not in the page), so a scan then a check of the same big clip downloads it once, not twice: MEGA's
+   download allowance runs out fast on hour-long 4K clips */
+const tsBlobKeep = new Map();
+async function tsBlob(url, sig, prog, type){
+  if (url.startsWith("blob:")) return (await fetch(url, { signal: sig })).blob();
+  const kept = tsBlobKeep.get(url); if (kept){ tsBlobKeep.delete(url); tsBlobKeep.set(url, kept); return kept; }
+  const bl = await tsBlobFetch(url, sig, prog, type);
+  tsBlobKeep.set(url, bl); while (tsBlobKeep.size > 4) tsBlobKeep.delete(tsBlobKeep.keys().next().value);
+  return bl;
+}
+async function tsBlobFetch(url, sig, prog, type){
+  /* every 256 MB the pieces are handed to the browser as a Blob (which it can keep on disk), so the page itself never
+     holds more than that: holding a whole 4 GB file in the page crashes the tab */
+  let parts = []; const blobs = []; let at = 0, size = Infinity; prog = prog || (() => {});
+  while (at < size){
+    const r = await fetch(url, { headers: { Range: "bytes=" + at + "-" + (at + 16 * 1048576 - 1) }, signal: sig });
+    if (r.status === 200) return r.blob();
+    if (r.status !== 206) throw new Error("HTTP " + r.status);
+    const m = /\/(\d+)/.exec(r.headers.get("content-range") || ""); if (m) size = +m[1];
+    const b = new Uint8Array(await r.arrayBuffer()); if (!b.length) break;
+    parts.push(b); at += b.length; if (parts.length >= 16){ blobs.push(new Blob(parts)); parts = []; }
+    if (isFinite(size)) prog("Reading from MEGA… " + Math.round(at / size * 100) + "%");
+  }
+  if (parts.length) blobs.push(new Blob(parts)); parts = [];
+  const bl = new Blob(blobs, { type: type || "" });
+  /* a very big file is kept on disk by the browser; a private (Incognito) window can't do that and loses it */
+  if (bl.size > 1.5e9){ try { await bl.slice(bl.size - 1).arrayBuffer(); }
+    catch (_) { throw new Error("this video is " + (bl.size / 1e9).toFixed(1) + " GB, more than the browser could hold in this window. A private (Incognito) window can't keep files over about 2 GB: open the app in a normal window and try again"); } }
+  return bl;
+}
 async function tsBytes(url, sig, prog){
   if (url.startsWith("blob:")) return (await fetch(url, { signal: sig })).arrayBuffer();
   const parts = []; let at = 0, size = Infinity;
@@ -3987,9 +4020,9 @@ async function tsSourceMap(ctx){
     while (next < clips.length){
       const ci = next++, c = clips[ci];
       try {
-        const bytes = await tsBytes(c.url, sig, () => {}); tsCheck(sig);
-        bytesOf[ci] = bytes.byteLength < 6e8 ? bytes : null;
-        srcs[ci] = await tsFingerprintRetry(new Blob([bytes]), sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });   /* very large files: 5 a second */
+        const bb = c.blob || await tsBlob(c.url, sig); tsCheck(sig);
+        bytesOf[ci] = bb.size < 6e8 ? await bb.arrayBuffer() : null;   /* the sound is only decoded from files under 600 MB */
+        srcs[ci] = await tsFingerprintRetry(bb, sig, aspect, bb.size > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });   /* very large files: 5 a second */
         if (srcs[ci].cov){ partial = true; warn.push("this browser could only read " + stem(c.name) + " up to " + fcFmt(srcs[ci].cov) + " of " + fcFmt(srcs[ci].dur) + ", so shots from later in it weren't matched (build again to retry)"); }
       } catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + pjErrText(e) + ")"); }
       pct[ci] = 1; show();
@@ -4764,7 +4797,7 @@ async function csRun(only, full){
         prog("Opening the file…");
         if (c.blob) blob = c.blob;                                                /* the file itself: no second copy in memory */
         else if (c.url.startsWith("blob:")) blob = await (await fetch(c.url, { signal: sig })).blob();
-        else { prog("Reading the clip from MEGA…"); blob = new Blob([await tsBytes(c.url, sig, s => { const m = /(\d+)%/.exec(s); prog("Reading the clip from MEGA… " + (m ? m[1] + "%" : "")); })]); }
+        else { prog("Reading the clip from MEGA…"); blob = await tsBlob(c.url, sig, s => { const m = /(\d+)%/.exec(s); prog("Reading the clip from MEGA… " + (m ? m[1] + "%" : "")); }, vidType(c.name || "")); }
         c.size = blob.size;
         scan = await csWorkerRun(blob, sig, prog, full);
       } catch (e) {
@@ -5162,7 +5195,7 @@ async function fcRun(){
     /* the golden edit: its frame rate, length and a change value for every frame, plus small fingerprints */
     prog("Reading the golden edit");
     /* each video's readings are saved as they finish, so after a reload or a crash only the unfinished ones are read again */
-    const gid = rrVid(v.gold); let goldBlob0 = null; const gBlob = async () => goldBlob0 || (goldBlob0 = new Blob([await tsBytes(v.gold.url, sig, () => {})]));
+    const gid = rrVid(v.gold); let goldBlob0 = null; const gBlob = async () => goldBlob0 || (goldBlob0 = v.gold.blob || await tsBlob(v.gold.url, sig));
     /* the decoder occasionally returns an incomplete scan (no frame times); one more try usually works */
     const scanOnce = async () => csWorker(await gBlob(), sig, m => { if (m.progress != null) prog("Scanning the golden edit frame by frame " + Math.round(m.progress * 100) + "%"); }, { full: true, thumbW: 48, maxCands: 1, diffs: true });
     const scanOk = x => x && x.decoded && x.diffs && x.dtimes && x.dtimes.length && x.info;
@@ -5191,7 +5224,7 @@ async function fcRun(){
     if (!G){ G = await tsFingerprintRetry(await gBlob(), sig, aspect, 10, p => prog("Matching to source clips: reading the golden edit " + Math.round(p * 100) + "%")); if (!G.cov) rrMeasPut(gid + fpK, G); }
     prog("Reading the golden edit's sound");
     let GB = await rrMeasGet(gid + ":bands") || null;
-    if (!GB) try { GB = tsBands(await tsDecode16k(await (await gBlob()).arrayBuffer(), gdur + 1)); if (GB) rrMeasPut(gid + ":bands", GB); }
+    if (!GB) try { const gb = await gBlob(); if (gb.size < 1.5e9){ GB = tsBands(await tsDecode16k(await gb.arrayBuffer(), gdur + 1)); if (GB) rrMeasPut(gid + ":bands", GB); } }
       catch (e) { if (e.name === "AbortError") throw e; }
     /* music and sound files from the project folder: is each one heard in the golden edit, and from when? */
     const musicRes = [];
@@ -5223,10 +5256,10 @@ async function fcRun(){
         if (sF && (!GB || sB !== undefined)){ srcs[ci] = sF; SB[ci] = sB || null; srcTm[ci] = await timing(c.blob || null); pct[ci] = 1; show(); continue; }
         /* a sound-only file can't be a source of shots: said plainly, without trying to decode a picture it doesn't have */
         if (c.blob){ const t0 = await timing(c.blob); if (t0 && t0.noPicture){ srcTm[ci] = t0; pct[ci] = 1; show(); continue; } }   /* said once, up front (fcPlayCheck) */
-        try { const bytes = await tsBytes(c.url, sig, () => {}), bb = c.blob || new Blob([bytes]); srcTm[ci] = await timing(bb); srcs[ci] = await tsFingerprintRetry(bb, sig, aspect, bytes.byteLength > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
+        try { const bb = c.blob || await tsBlob(c.url, sig), bytes = GB && bb.size < 6e8 ? await bb.arrayBuffer() : null; srcTm[ci] = await timing(bb); srcs[ci] = await tsFingerprintRetry(bb, sig, aspect, bb.size > 1.5e9 ? 5 : 10, p => { pct[ci] = p; show(); });
           if (!srcs[ci].cov) rrMeasPut(cid + fpK, srcs[ci]);
           if (srcs[ci].cov) warn.push("this browser could only read " + stem(c.name) + " up to " + srcs[ci].cov.toFixed(1) + " s of " + srcs[ci].dur.toFixed(1) + " s, so shots from later in it weren't judged (press Check Files again to retry)");
-          if (GB && bytes.byteLength < 6e8){ try { SB[ci] = tsBands(await tsDecode16k(bytes, srcs[ci].dur + 1)); } catch (e) { if (e.name === "AbortError") throw e; } }
+          if (GB && bytes){ try { SB[ci] = tsBands(await tsDecode16k(bytes, srcs[ci].dur + 1)); } catch (e) { if (e.name === "AbortError") throw e; } }
           if (GB && !srcs[ci].cov) rrMeasPut(cid + ":bands", SB[ci] || null); }
         catch (e) { if (e.name === "AbortError") throw e; warn.push(stem(c.name) + " couldn't be read (" + pjErrText(e) + ")"); }
         pct[ci] = 1; show();
