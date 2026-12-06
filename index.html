@@ -517,8 +517,13 @@ td.kind .kindb{margin-top:5px}
 .kindb.E{color:#f0883e;border-color:#7a4a22}
 .kindb:hover{filter:brightness(1.2);background:rgba(255,255,255,.06)}
 .kindb::after{content:" \21C4";opacity:.7}   /* the swap arrows: click to switch positive / negative */
+/* the verdict's reason stays out of the way: it shows only on a row whose verdict was just flipped and needs a new
+   reason (and while that's being written) */
+#body tr:not(.whyopen) td.c-why{display:none !important}
 .whynote{font-size:12.5px;color:#e3b341;margin-top:4px;line-height:1.35}
 .whynote.busy{color:var(--mut)}
+.whygo{all:unset;cursor:pointer;margin-left:4px;padding:1px 8px;border:1px solid #9a7a26;border-radius:6px;color:#f2cc60;font-weight:600}
+.whygo:hover{background:rgba(227,179,65,.12)}
 .kindb:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 td.c-ts{min-width:220px;max-width:300px}
 td.c-why{min-width:240px;max-width:360px}
@@ -1119,7 +1124,7 @@ function draw(){
   const rows = cur ? cur.rows : [];
   $("body").innerHTML = rows.map((r, n) => {
     const t = (k, ph) => `<textarea rows="1" spellcheck="false" placeholder="${ph || "\u2014"}" data-n="${n}" data-k="${k}"></textarea>`;
-    return `<tr class="k${r.kind}${flagHas(cur, rowKey(r, n)) ? " flagged" : ""}"><td class="id" data-label="ID">${t("id")}</td>
+    return `<tr class="k${r.kind}${flagHas(cur, rowKey(r, n)) ? " flagged" : ""}${whyOpen(r) ? " whyopen" : ""}"><td class="id" data-label="ID">${t("id")}</td>
       <td class="kind" data-label="Type"><button class="kindb ${r.kind}" data-n="${n}" title="Click to switch between positive (I) and negative (E). Writing 'The video should not' switches it too.">${r.kind === "E" ? "Negative" : "Positive"}</button></td>
       <td class="w" data-label="Weight">${t("w")}</td>
       <td class="crit" data-label="Criterion">${t("crit")}</td>
@@ -1180,6 +1185,7 @@ $("body").addEventListener("click", e => {
     cur.rows.splice(n, 1); dirty = true; scheduleSave(); draw(); return;
   }
   if (b.classList.contains("kindb")){ switchKind(n); return; }
+  if (b.classList.contains("whygo")){ const r = cur.rows[n]; if (!(r.why || "").trim()){ flash("Write the reason first."); return; } reasonDone(r, true); return; }
   if (b.dataset.v){
     const r = cur.rows[n]; if (r.ev === b.dataset.v) return;   /* every row keeps a verdict in the sheet */
     const was = r.ev; pushUndo({ type: "mark", r, before: r.ev }); r.ev = b.dataset.v; dirty = true; scheduleSave(); verdictFlip(r, was, r.ev); draw(); verdictFocus(r);
@@ -1275,18 +1281,29 @@ function tagFor(r){
   return "[" + [(r.id || "").trim()].concat(ts).join(", ") + "]";
 }
 const sideName = k => k === "good" ? "Went Well" : "Went Wrong";
+function refreshWhy(r){
+  const tr = rowEls()[cur.rows.indexOf(r)]; if (!tr) return;
+  tr.classList.toggle("whyopen", whyOpen(r));
+  const cell = tr.querySelector("td.c-why"); if (!cell) return;
+  const old = cell.querySelector(".whynote"); if (old) old.remove();
+  const h = whyNote(r); if (h) cell.insertAdjacentHTML("beforeend", h);
+}
+const whyOpen = r => { const st = noteState.get(r); return !!(st && (st.pending || st.busy)); };
 function whyNote(r){
   const st = noteState.get(r); if (!st) return "";
   if (st.busy) return '<div class="whynote busy">Updating Went Well and Went Wrong…</div>';
-  if (st.pending) return '<div class="whynote">Write why it ' + (st.pending.after === "f" ? "fails" : "passes") + " here, then click away: " + sideName(st.pending.after === "f" ? "bad" : "good") + " updates from it.</div>";
+  if (st.pending) return '<div class="whynote">Write why it ' + (st.pending.after === "f" ? "fails" : "passes") + " here, then click away or "
+    + '<button type="button" class="whygo" data-n="' + cur.rows.indexOf(r) + '">Update ' + sideName(st.pending.after === "f" ? "bad" : "good") + "</button></div>";
   return "";
 }
 function verdictFlip(r, before, after){
   if (!cur || before === after || !(r.id || "").trim()) return;
   const st = nsOf(r);
-  if (st.stash && st.stash.fromEv === after){ revertStash(r, st.stash); st.stash = null; st.pending = null;
+  if (st.busy) st.cancel = true;                       /* flipped again while Claude was writing: that answer is dropped */
+  if (st.stash && st.stash.fromEv === after){ revertStash(r, st.stash); r.why = after === r.o.ev ? r.o.why : st.stash.whyBefore; st.stash = null; st.pending = null;
     flash((r.id || "").trim() + " is back to " + (after === "p" ? "Pass" : "Fail") + ": its " + sideName(after === "p" ? "good" : "bad") + " entries are back as they were."); return; }
-  if (!after || (st.pending && st.pending.before === after)){ st.pending = null; return; }   /* flipped back before the notes changed: nothing to do */
+  if (!after || (st.pending && st.pending.before === after)){                                 /* flipped back before the notes changed: only the reason goes back */
+    if (st.pending) r.why = after === r.o.ev ? r.o.why : st.pending.reasonAt; st.pending = null; return; }
   st.pending = { before, after, reasonAt: r.why || "" };
 }
 /* after a flip: the cursor goes to the reason box with the old reason selected, ready to be written over */
@@ -1295,10 +1312,11 @@ function verdictFocus(r){
   const tr = rowEls()[cur.rows.indexOf(r)], a = tr && tr.querySelector('textarea[data-k="why"]'); if (!a) return;
   a.focus(); a.select();
 }
-async function reasonDone(r){
-  const st = noteState.get(r); if (!st || st.busy) return;
+async function reasonDone(r, force){
+  const st = noteState.get(r); if (!st) return;
+  if (st.busy){ st.recheck = true; return; }             /* checked again when the running update finishes */
   const why = (r.why || "").trim();
-  if (st.pending){ if (!why || r.why === st.pending.reasonAt) return; await applyFlip(r); return; }
+  if (st.pending){ if (!why || (!force && r.why === st.pending.reasonAt)) return; await applyFlip(r); return; }
   if (st.stash && why && r.why !== st.stash.reasonUsed) await applyFlip(r, true);   /* reason rewritten later: the entry follows */
 }
 function lineSlot(lines, r){
@@ -1330,10 +1348,19 @@ async function applyFlip(r, reword){
   const hits = reword ? [] : fromLines.map((l, i) => ({ i, l, ids: lineIds(l) })).filter(x => x.ids.includes(id));
   const multis = hits.filter(x => x.ids.length > 1);
   const oldReason = reword ? (st.stash && st.stash.reasonUsed) || "" : (st.pending && st.pending.reasonAt) || "";
-  st.busy = true; draw();
-  const rep = await notesAsk(r, toSide, multis.map(x => ({ i: x.i, text: lineProse(x.l) })), oldReason);
-  st.busy = false;
-  if (cur !== t){ return; }
+  st.busy = true; st.cancel = false; refreshWhy(r);
+  let rep = null;
+  try { rep = await notesAsk(r, toSide, multis.map(x => ({ i: x.i, text: lineProse(x.l) })), oldReason); }
+  finally { st.busy = false; }
+  if (cur !== t) return;
+  if (st.cancel || r.ev !== after){ st.cancel = false; refreshWhy(r); return; }
+  try { applyNotes(r, t, st, rep, { reword, after, fromSide, toSide, id, hits }); }
+  catch (e) { console.error(e); flash("Couldn't update " + sideName(toSide) + " (" + (e.message || e) + "). Click Update to try again."); }
+  refreshWhy(r);
+  if (st.recheck){ st.recheck = false; reasonDone(r); }
+}
+function applyNotes(r, t, st, rep, o){
+  const { reword, after, fromSide, toSide, id, hits } = o;
   saveTexts();
   const entry = lineProse((rep && rep.entry) || r.why).trim().replace(/\s+/g, " "), line = tagFor(r) + " " + entry;
   const rw = {}; ((rep && rep.rewrites) || []).forEach(x => { rw[x.i] = lineProse(String(x.text || "")).trim().replace(/\s+/g, " "); });
@@ -1353,11 +1380,11 @@ async function applyFlip(r, reword){
     from = from.filter(l => l !== null);
     to.splice(lineSlot(to, r), 0, line);
     t.text[fromSide] = from.join("\n");
-    st.stash = { fromEv: st.pending ? st.pending.before : (after === "f" ? "p" : "f"), toEv: after, fromSide, toSide, originals, added: line, reasonUsed: r.why };
+    st.stash = { fromEv: st.pending ? st.pending.before : (after === "f" ? "p" : "f"), toEv: after, fromSide, toSide, originals, added: line, reasonUsed: r.why, whyBefore: st.pending ? st.pending.reasonAt : r.o.why };
     st.pending = null;
   }
   t.text[toSide] = to.join("\n");
-  noteViewsSet(t); dirty = true; scheduleSave(); draw();
+  noteViewsSet(t); dirty = true; scheduleSave();
   flash((r.id || "").trim() + (after === "f" ? " moved to Went Wrong" : " moved to Went Well") + (rep ? "" : " (with your reason as the note)") + ".");
 }
 function revertStash(r, s){
