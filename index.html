@@ -589,7 +589,7 @@ td.id{width:64px}
     <label class="btn o-green" tabindex="0">Upload Source Clips<input id="upSrc" type="file" accept="video/*,.mov" multiple hidden></label>
     <label class="btn o-green" tabindex="0">Upload Golden Edit<input id="upGold" type="file" accept="video/*,.mov" hidden></label>
     <label class="btn o-green" tabindex="0">Upload Generated<input id="upGen" type="file" accept="video/*,.mov" hidden></label>
-    <button class="btn o-blue" id="dl" disabled title="Copy this task's edited values to paste into its row in the Google Sheet">Copy Task Values</button><span class="tip dltip" id="dlTip" aria-live="polite"></span>
+    <button class="btn o-blue" id="dl" disabled title="Copy this task's row, from task_id to what_was_wrong, to paste into the Google Sheet with the row's number clicked. Shift+click copies only from prompt on.">Copy Task Values</button><span class="tip dltip" id="dlTip" aria-live="polite"></span>
     </div>
   </div>
 </header>
@@ -964,7 +964,7 @@ function load(text, name){
   dirty = false; cur = null;
   $("dl").disabled = false; $("add").disabled = false;
   $("taskbar").hidden = false; $("tbl").hidden = false; $("empty").hidden = true;
-  $("file").textContent = $("file").title = name; $("dl").title = "Copy this task's edited values (from " + name + ") to paste into its row in the Google Sheet";
+  $("file").textContent = $("file").title = name; $("dl").title = "Copy this task's row (task_id to what_was_wrong) to paste into the Google Sheet with the row's number clicked. Shift+click copies only from prompt on.";
   fillTaskSel();
   note("");
   sheetHash = hashText(text);
@@ -1309,14 +1309,15 @@ function buildCSV(){
    come out the same. Columns before prompt and after what_was_wrong aren't touched at all. */
 const EXPORT_KEYS = ["prompt", "multi", "pos", "pfp", "neg", "pfn", "score", "good", "bad"];
 const colName = i => { let s = ""; i++; while (i > 0){ const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
-function taskValues(t){
+function taskValues(t, fromId){
   saveTexts();
   const vals = {}, now = serTask(t);
   let rubricChanged = false;
   ["pos", "pfp", "neg", "pfn"].forEach(k => { vals[k] = now[k]; if (now[k] !== t.base[k]) rubricChanged = true; });
   const s = scoreOf(t); vals.score = rubricChanged && s.pct != null ? s.pct.toFixed(2) + "%" : sc(t.n, "score");
   Object.keys(TEXTS).forEach(k => { vals[k] = t.text[k] != null ? t.text[k] : sc(t.n, k); });
-  const ixs = EXPORT_KEYS.map(k => sheet.ix[k]).filter(i => i >= 0), lo = Math.min(...ixs), hi = Math.max(...ixs);
+  /* from the task_id column (normally A), so it can be pasted with the row's number clicked; Shift+click starts at prompt */
+  const ixs = EXPORT_KEYS.map(k => sheet.ix[k]).filter(i => i >= 0), hi = Math.max(...ixs), lo = fromId && sheet.ix.id >= 0 ? Math.min(sheet.ix.id, ...ixs) : Math.min(...ixs);
   const byIx = {}; EXPORT_KEYS.forEach(k => { if (sheet.ix[k] >= 0) byIx[sheet.ix[k]] = vals[k]; });
   const row = sheet.rows[t.n] || [], cells = [];
   for (let i = lo; i <= hi; i++) cells.push(i in byIx ? byIx[i] : (row[i] ?? ""));
@@ -1324,26 +1325,28 @@ function taskValues(t){
   return { cells, lo, hi, passed, sheetRow: t.n + 2 };
 }
 async function copyRow(cells){
-  /* the sheet takes the HTML table (line breaks stay inside their cell); plain text is the fallback, quoted the way
-     spreadsheets expect for cells with line breaks, tabs or quotes */
-  const html = '<meta charset="utf-8"><table><tr>' + cells.map(v => '<td style="white-space:pre-wrap">' + esc(v).replace(/\r?\n/g, "<br>") + "</td>").join("") + "</tr></table>";
-  const text = cells.map(v => /[\t\n\r"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v).join("\t");
-  try { await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]); return true; }
+  /* plain text only, so a normal paste keeps the sheet's own formatting (fonts, colours, its plain-text cells): there is
+     no formatting in the copy to carry over. Cells with line breaks, tabs or quotes are wrapped in quotes, which is how
+     Google Sheets keeps a cell's line breaks inside that one cell when it's pasted */
+  const text = cells.map(v => /[\t\n\r"]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v)).join("\t");
+  try { await navigator.clipboard.writeText(text); return true; }
   catch (_) {
-    let ok = false; const h = e => { e.clipboardData.setData("text/html", html); e.clipboardData.setData("text/plain", text); e.preventDefault(); ok = true; };
+    let ok = false; const h = e => { e.clipboardData.setData("text/plain", text); e.preventDefault(); ok = true; };
     document.addEventListener("copy", h, { once: true }); try { document.execCommand("copy"); } catch (_) {} document.removeEventListener("copy", h); return ok;
   }
 }
-$("dl").addEventListener("click", async () => {
+$("dl").addEventListener("click", async e => {
   /* a short word beside the button; the instructions go in the message bar under the header */
   const tip = $("dlTip"), say = (m, ms, short) => { note(m); setTimeout(() => { if ($("msgTxt").textContent === m) note(""); }, ms || 8000);
     tip.textContent = short || ""; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.textContent = ""; }, 2500); };
   if (!sheet || !cur || cur.manual){ say("Open a task from the sheet first (Manual isn't in the sheet)."); return; }
   const missing = cur.rows.filter(r => r.id && !r.ev).map(r => r.id);
   if (missing.length && !confirm("These rows have no Pass/Fail yet: " + missing.slice(0, 12).join(", ") + (missing.length > 12 ? " and " + (missing.length - 12) + " more" : "") + ". Copy anyway?")) return;
-  const v = taskValues(cur);
+  const v = taskValues(cur, !e.shiftKey);
   if (!(await copyRow(v.cells))){ say("Copy failed: the browser blocked the clipboard."); return; }
-  say("Copied. In the sheet, click cell " + colName(v.lo) + v.sheetRow + " (task " + cur.id + "'s prompt) and paste: it fills " + colName(v.lo) + "–" + colName(v.hi) + ".", 15000, "Copied");
+  if (v.lo === sheet.ix.id) say("Copied row " + v.sheetRow + " (task " + cur.id + "). In the sheet, click row " + v.sheetRow + "'s number and paste (Ctrl+V): it fills "
+    + colName(v.lo) + "\u2013" + colName(v.hi) + ". The columns this app doesn't edit (tracker_status, the audit columns, links...) go back exactly as your CSV had them, so paste before changing any of those in the sheet.", 20000, "Copied");
+  else say("Copied. In the sheet, click cell " + colName(v.lo) + v.sheetRow + " (task " + cur.id + "'s prompt) and paste (Ctrl+V): it fills " + colName(v.lo) + "\u2013" + colName(v.hi) + ".", 15000, "Copied");
 });
 
 $("up").addEventListener("change", e => {
