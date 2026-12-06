@@ -1096,7 +1096,9 @@ $("taskSearch").addEventListener("keydown", e => {
 
 /* the message bar: warnings and notices; × dismisses one, and that same message stays closed for the rest of the session */
 const noteGone = new Set();
-function note(t){ if (t && noteGone.has(t)) t = ""; $("msgTxt").textContent = t; $("msg").hidden = !t; }
+function note(t){ if (t && noteGone.has(t)) t = ""; $("msgTxt").textContent = t; const was = $("msg").hidden; $("msg").hidden = !t; if (was !== !t) relayout(); }
+/* the message bar showing or going away moves everything below it: the videos and boxes are sized to the window again */
+function relayout(){ requestAnimationFrame(() => { try { if (typeof isView === "function" && isView(curTab) && typeof autoVidH === "function") autoVidH(); if (typeof fitPanes === "function") fitPanes(); if (typeof placeSwap === "function") placeSwap(); } catch (_) {} }); }
 $("msgX").addEventListener("click", () => { const t = $("msgTxt").textContent; if (t) noteGone.add(t); note(""); });
 
 /* ---------- rubric table ---------- */
