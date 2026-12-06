@@ -1163,7 +1163,7 @@ $("body").addEventListener("input", e => {
   if (k === "crit") polarityWatch(r, a);
   if (k === "ts"){ a.parentElement.querySelector(".chips").innerHTML = chipsHTML(r, +a.dataset.n); applyFilter(); liveUpdate(); }
 });
-$("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA"){ e.target._undoOpen = false; if (e.target.dataset.k === "why"){ const r = rowOf(e.target); if (r) reasonDone(r); } } });
+$("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") e.target._undoOpen = false; });   /* the notes update only from the row's Update button, never from clicking away */
 window.addEventListener("resize", () => document.querySelectorAll("#body textarea").forEach(fit));
 window.addEventListener("beforeunload", () => { saveNow(); });   /* edits are autosaved in this browser, so no leave warning */
 function textsChanged(){ return tasks.some(t => Object.keys(TEXTS).some(k => t.text[k] !== sc(t.n, k))); }
@@ -1266,7 +1266,7 @@ function flashRow(r){
 
 /* ---------- verdict flips keep Went Well / Went Wrong in step ----------
    Changing a row from Pass to Fail moves it from Went Well to Went Wrong (Fail to Pass, the other way). Once you've
-   written why in the row's reason box and clicked away, Claude writes the new entry in the notes' own style from the
+   written why in the row's reason box and pressed its Update button, Claude writes the new entry in the notes' own style from the
    criterion and your reason, tagged with the row's ID and its source timestamps ("[I1, Clip 1 0:08.77-0:13.28]"; no
    "out" times). Entries that covered this row together with others lose it from their tag and get their wording
    trimmed; an entry only about this row is taken out. What was there before is kept, so flipping the row back puts the
@@ -1293,7 +1293,7 @@ const whyOpen = r => { const st = noteState.get(r); return !!(st && (st.pending 
 function whyNote(r){
   const st = noteState.get(r); if (!st) return "";
   if (st.busy) return '<div class="whynote busy">Updating Went Well and Went Wrong…</div>';
-  if (st.pending) return '<div class="whynote">Write why it ' + (st.pending.after === "f" ? "fails" : "passes") + " here, then click away or "
+  if (st.pending) return '<div class="whynote">Write why it ' + (st.pending.after === "f" ? "fails" : "passes") + " here, then press "
     + '<button type="button" class="whygo" data-n="' + cur.rows.indexOf(r) + '">Update ' + sideName(st.pending.after === "f" ? "bad" : "good") + "</button></div>";
   return "";
 }
