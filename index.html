@@ -554,6 +554,7 @@ td.id{width:64px}
 .chip.ych{border-color:#7d6420;color:var(--mut)}
 .chip.gch:hover{border-color:#3a8f47;color:var(--fg)}
 .chip.ych:hover{border-color:#a8862a;color:var(--fg)}
+.chip.ych.nf{border-style:dashed;opacity:.75}
 /* a word sitting on the chip's top border: Multi-Take (purple), Generated (green), Golden (yellow) */
 .chip.mt,.chip.gch,.chip.ych{position:relative}
 .chip.mt{border-color:#4b3f8f}
@@ -1218,10 +1219,21 @@ function moreChips(r, n){
     genTimes(r).forEach(([a, b]) => { h += '<button class="chip gch" data-gen="' + a + '" data-end="' + b + '" title="Show this in the generated video">' + rng(a, b) + "</button>"; });
   if (r.kind !== "E" && (r.ts || "").trim()){
     const shots = goldShots(cur);
-    if (shots){ goldTimes(r, shots).forEach(([a, b]) => { h += '<button class="chip ych" data-gold="' + a + '" data-end="' + b + '" title="Show this in the golden edit">' + rng(a, b) + "</button>"; }); }
+    if (shots){ const g = goldTimes(r, shots); g.forEach(([a, b]) => { h += '<button class="chip ych" data-gold="' + a + '" data-end="' + b + '" title="Show this in the golden edit">' + rng(a, b) + "</button>"; });
+      if (!g.length) h += '<button class="chip ych nf" data-goldnf="' + n + '" title="None of these timestamps are in the golden edit. Click to see what the golden edit uses from these clips.">Not found</button>'; }
     else h += '<button class="chip ych" data-goldfind="' + n + '" title="Find this in the golden edit (reads the task\u2019s EDL or XML)">Find</button>';
   }
   return h;
+}
+/* "Not found": what the golden edit does use from this row's clips, so a near miss or a name mismatch is easy to spot */
+function goldWhy(n){
+  const r = cur && cur.rows[n], shots = goldShots(cur); if (!r || !shots) return;
+  const names = [...new Set((r.ts || "").split(";").map(x => parseTs(x.trim())).filter(Boolean).map(p => p.name))];
+  const parts = names.map(nm => { const k = normName(nm), used = shots.filter(e => e.names.some(x => normName(stem(x)) === k));
+    return used.length ? nm + " is used at " + used.slice(0, 4).map(e => fmtC(e.s0) + "\u2013" + fmtC(e.s1)).join(", ") + (used.length > 4 ? " and " + (used.length - 4) + " more" : "") : nm + " isn't used"; });
+  const clips = [...new Set(shots.map(e => stem(e.names[0] || "")).filter(Boolean))];
+  flash("None of row " + (r.id || n + 1) + "'s timestamps are in the golden edit. In the golden edit: " + parts.join("; ") + "."
+    + (parts.every(x => / isn't used$/.test(x)) && clips.length ? " Clips it does use: " + clips.slice(0, 8).join(", ") + (clips.length > 8 ? "\u2026" : "") + "." : ""));
 }
 function refreshChips(){ if (!cur) return; rowEls().forEach((tr, n) => { const c = tr.querySelector(".chips"), r = cur.rows[n]; if (c && r) c.innerHTML = chipsHTML(r, n); }); }
 /* the golden edit's shots from the EDL (or XML) when no check has run: read once per task */
@@ -1314,6 +1326,7 @@ $("body").addEventListener("click", e => {
   if (b.dataset.gen != null && b.classList.contains("gch")){ chipCur(b); viewGen(+b.dataset.gen, -1, +b.dataset.end); return; }
   if (b.dataset.gold != null){ chipCur(b); viewGold(+b.dataset.gold, -1, +b.dataset.end); return; }
   if (b.dataset.goldfind != null){ goldFind(+b.dataset.goldfind); return; }
+  if (b.dataset.goldnf != null){ goldWhy(+b.dataset.goldnf); return; }
   if (b.classList.contains("chip")){
     const tr = b.closest("tr"), a = tr && tr.querySelector("[data-n]");
     if (a){ const row = +a.dataset.n, spec = b.dataset.t.trim(), list = tsItems("rub"), i = list.findIndex(x => x.row === row && x.spec === spec);
