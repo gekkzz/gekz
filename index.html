@@ -425,6 +425,8 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .fcard.fnew{animation:fnew 1.5s ease-out}
 @keyframes fnew{0%{border-color:#c77a2e;box-shadow:0 0 0 3px rgba(199,122,46,.35)}100%{box-shadow:0 0 0 0 rgba(199,122,46,0)}}
 .chip.kcur{background:var(--liveblue);color:#fff}                       /* the timestamp E replays / R moved to */
+.chip.gch.kcur{background:#2a6b34;border-color:#2a6b34;color:#fff}
+.chip.ych.kcur{background:#7d6420;border-color:#7d6420;color:#fff}
 .tslink.kcur{background:rgba(44,106,184,.35);text-decoration-thickness:2px}
 .tslink{cursor:pointer;color:#8ab4f8;border-radius:3px;text-decoration:underline;text-decoration-color:rgba(138,180,248,.5);text-underline-offset:2px}
 .tslink:hover{background:rgba(138,180,248,.16)}
@@ -1293,8 +1295,8 @@ function textsChanged(){ return tasks.some(t => Object.keys(TEXTS).some(k => t.t
 $("body").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b || !cur) return;
   const n = +b.dataset.n;
-  if (b.dataset.gen != null && b.classList.contains("gch")){ viewGen(+b.dataset.gen, -1, +b.dataset.end); return; }
-  if (b.dataset.gold != null){ viewGold(+b.dataset.gold, -1, +b.dataset.end); return; }
+  if (b.dataset.gen != null && b.classList.contains("gch")){ chipCur(b); viewGen(+b.dataset.gen, -1, +b.dataset.end); return; }
+  if (b.dataset.gold != null){ chipCur(b); viewGold(+b.dataset.gold, -1, +b.dataset.end); return; }
   if (b.dataset.goldfind != null){ goldFind(+b.dataset.goldfind); return; }
   if (b.classList.contains("chip")){
     const tr = b.closest("tr"), a = tr && tr.querySelector("[data-n]");
@@ -2141,6 +2143,8 @@ function tsItems(mode){
   });
   return out;
 }
+/* a clicked green / yellow button takes the blue "current" fill from the timestamp before it */
+function chipCur(b){ document.querySelectorAll(".chip.kcur, .tslink.kcur").forEach(el => el.classList.remove("kcur")); b.classList.add("kcur"); }
 function tsMark(mode, it){
   document.querySelectorAll(".chip.kcur, .tslink.kcur").forEach(el => el.classList.remove("kcur"));
   if (!it) return;
@@ -2151,7 +2155,7 @@ function tsMark(mode, it){
     return;
   }
   const tr = rowEls()[it.row]; if (!tr) return;
-  const chip = [...tr.querySelectorAll(".chip")].find(c => c.dataset.t.trim() === it.spec);
+  const chip = [...tr.querySelectorAll(".chip")].find(c => (c.dataset.t || "").trim() === it.spec);
   if (chip) chip.classList.add("kcur");
   if (tr.offsetParent){                                                    /* rubric on screen: keep that row in view */
     const box = winMode(curTab) ? null : slots[curTab], r = tr.getBoundingClientRect();
@@ -7234,13 +7238,23 @@ pruneSaves();
 
 /* ---------- live highlights: while a source clip plays, rubric rows whose timestamps cover that moment light up;
    while the generated video plays, matching "out" moments in Went Well / Went Wrong light up ---------- */
+var liveVid = null;   /* the video last played, sought or clicked */
+["play", "seeking", "playing"].forEach(ev => document.addEventListener(ev, e => { if (e.target && e.target.tagName === "VIDEO" && !(typeof isWarmEl === "function" && isWarmEl(e.target))) liveVid = e.target; }, true));
 function liveUpdate(){
   const v = V(), c = v.active, vid = c && c.host && c.host.querySelector("video");
   const on = !!(cur && vid && vid.offsetParent && vid.readyState >= 1);
   const t = on ? vid.currentTime : -1, nm = on ? normName(stem(c.name)) : "";
+  /* only the video last played or moved lights its chips: a source clip's timestamps, or the green / yellow buttons */
+  const gv = v.gen && v.gen.host && v.gen.host.querySelector("video"), yv = v.gold && v.gold.host && v.gold.host.querySelector("video");
+  const ok = x => !!(x && x.offsetParent && x.readyState >= 1);
+  let src = on, gen = false, gold = false;
+  if (liveVid && liveVid === gv && ok(gv)){ src = false; gen = true; }
+  else if (liveVid && liveVid === yv && ok(yv)){ src = false; gold = true; }
   document.querySelectorAll("#body .chip").forEach(ch => {
     let hit = false;
-    if (on){ const p = parseTs(ch.dataset.t); if (p && normName(p.name) === nm) hit = p.end != null ? (t >= p.sec - 0.05 && t <= p.end + 0.05) : (t >= p.sec - 0.25 && t <= p.sec + 1.5); }
+    if (ch.dataset.gen != null && ch.classList.contains("gch")){ if (gen){ const x = gv.currentTime; hit = x >= +ch.dataset.gen - 0.05 && x <= +ch.dataset.end + 0.05; } }
+    else if (ch.dataset.gold != null){ if (gold){ const x = yv.currentTime; hit = x >= +ch.dataset.gold - 0.05 && x <= +ch.dataset.end + 0.05; } }
+    else if (src && ch.dataset.t){ const p = parseTs(ch.dataset.t); if (p && normName(p.name) === nm) hit = p.end != null ? (t >= p.sec - 0.05 && t <= p.end + 0.05) : (t >= p.sec - 0.25 && t <= p.sec + 1.5); }
     if (ch.classList.contains("live") !== hit) ch.classList.toggle("live", hit);
   });
   document.querySelectorAll("#body tr").forEach(tr => { const hit = !!tr.querySelector(".chip.live"); if (tr.classList.contains("live") !== hit) tr.classList.toggle("live", hit); });
