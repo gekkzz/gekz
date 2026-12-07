@@ -1161,7 +1161,8 @@ function multiMoments(){
 function inMulti(p, moms){
   if (!p || !moms.length) return false;
   const nm = normName(p.name), a = p.sec, b = p.end != null ? p.end : p.sec;
-  return moms.some(m => (m.name === nm || m.name.endsWith(nm)) && a < m.b + 0.05 && b > m.a - 0.05);
+  /* only a timestamp that is exactly one of the tab's moments (same clip, same start and end) */
+  return moms.some(m => (m.name === nm || m.name.endsWith(nm)) && Math.abs(a - m.a) < 0.015 && Math.abs(b - m.b) < 0.015);
 }
 function genTimes(r){
   const id = (r.id || "").trim().toUpperCase(); if (!id || !cur) return [];
