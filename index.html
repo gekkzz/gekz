@@ -423,6 +423,21 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .fbtn:hover{filter:brightness(1.2)}
 .fempty{color:var(--mut);line-height:1.6;padding:8px 2px}
 .fcard.fnew{animation:fnew 1.5s ease-out}
+.flagspart,.fixespart{display:flex;flex-direction:column;gap:12px}
+.fixespart{margin-top:10px;padding-top:14px;border-top:1px solid var(--line)}
+.fxtag,.fxtag.tslink{color:#7fb6f5;border-color:#2c6ab8;background:rgba(44,106,184,.12)}
+.fxsum{color:var(--fg);font-size:14px;line-height:1.45;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;white-space:pre-wrap}
+.fxraw summary{cursor:pointer;color:var(--mut);font-size:12.5px}
+.fxraw[open] summary{margin-bottom:6px}
+.fxi{display:flex;flex-direction:column;gap:3px;padding:6px 0 6px 10px;border-left:2px solid var(--line);margin-top:6px}
+.fxi .fl{color:var(--mut);font-size:12px}
+.fxold,.fxnew{font-size:13.5px;line-height:1.4;white-space:pre-wrap}
+.fxold{color:var(--mut)}
+.fxold::before{content:"Was: ";color:#c46a6a;font-size:12px}
+.fxnew::before{content:"Now: ";color:#5d9e67;font-size:12px}
+.fxold del{color:#e5a0a0;background:rgba(229,83,75,.16);text-decoration:line-through}
+.fxnew ins{color:#a8e0b2;background:rgba(63,185,80,.16);text-decoration:none}
+.fbtn[disabled]{opacity:.6;cursor:default}
 @keyframes fnew{0%{border-color:#c77a2e;box-shadow:0 0 0 3px rgba(199,122,46,.35)}100%{box-shadow:0 0 0 0 rgba(199,122,46,0)}}
 .chip.kcur{background:var(--liveblue);color:#fff}                       /* the timestamp E replays / R moved to */
 .chip.gch.kcur{background:#2a6b34;border-color:#2a6b34;color:#fff}
@@ -2093,7 +2108,9 @@ function flagsRefresh(){
   renderFlags();
 }
 function renderFlags(){
-  const st = $("flagsStage"); if (!st || st.parentNode === $("flagsHome")) return;
+  const st0 = $("flagsStage"); if (!st0 || st0.parentNode === $("flagsHome")) return;
+  let st = $("flagsPart"); if (!st){ st0.innerHTML = '<div id="flagsPart" class="flagspart"></div><div id="fixesPart" class="fixespart"></div>'; st = $("flagsPart"); }
+  queueFixes();
   if (!cur){ st.innerHTML = '<div class="fempty">Open a task to see its flags.</div>'; return; }
   const list = flagsSorted(cur);
   if (!list.length){ st.innerHTML = '<div class="fhead"><b>Flags</b></div><div class="fempty">No flags for this task yet. Use the <b>Flag</b> button on a rubric row or beside a Went Well or Went Wrong line, then note what\u2019s wrong here and copy it for the sheet. Flags stay in this browser and are never added to the downloaded CSV.</div>'; return; }
@@ -2106,6 +2123,138 @@ function renderFlags(){
         + '<div class="fbtns"><span class="tip" aria-live="polite"></span><button class="fbtn" type="button" data-fact="copy">Copy</button></div></div>').join("");
   st.querySelectorAll(".fcard").forEach(c => { const f = list.find(x => x.k === c.dataset.k), ta = c.querySelector(".fwhy"); ta.value = f.why; fitWhy(ta); });
 }
+/* ---------- Fixes (below Flags): every change to the task that is still in place, by criterion ----------
+   Compared against the sheet as loaded, so a change put back the way it was drops out by itself. Rubric fields
+   (ID, polarity, weight, criterion, timestamps, verdict, reason), added and deleted rows, and Went Well / Went Wrong
+   lines (filed under the criterion their [ID, ...] tag names). Summarize asks Claude (api/fixes.js) for a short note per
+   criterion; Copy all copies the summaries (or the raw changes where there is none) as one cell. */
+const FIX_F = [["id", "ID"], ["kind", "Polarity"], ["w", "Weight"], ["crit", "Criterion"], ["ts", "Timestamps"], ["ev", "Verdict"], ["why", "Reason"]];
+const fixVal = (k, v) => k === "kind" ? (v === "E" ? "Negative" : "Positive") : k === "ev" ? (v === "p" ? "Pass" : v === "f" ? "Fail" : "(none)") : String(v == null ? "" : v);
+const fixNorm = s => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+/* line diff (longest common run): [{ del: [lines], add: [lines] }] for each stretch that differs */
+function fixLineDiff(A, B){
+  const n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Int16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = fixNorm(A[i]) === fixNorm(B[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0, h = null;
+  const flush = () => { if (h && (h.del.length || h.add.length)) out.push(h); h = null; };
+  while (i < n || j < m){
+    if (i < n && j < m && fixNorm(A[i]) === fixNorm(B[j])){ flush(); i++; j++; }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])){ (h = h || { del: [], add: [] }).add.push(B[j]); j++; }
+    else { (h = h || { del: [], add: [] }).del.push(A[i]); i++; }
+  }
+  flush(); return out;
+}
+/* word diff for display: before with removed words marked, after with added words marked */
+function fixWordDiff(a, b){
+  const A = String(a).split(/(\s+)/), B = String(b).split(/(\s+)/);
+  if (A.length * B.length > 250000) return [esc(a), esc(b)];
+  const n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  let x = "", y = "", i = 0, j = 0;
+  while (i < n || j < m){
+    if (i < n && j < m && A[i] === B[j]){ x += esc(A[i]); y += esc(B[j]); i++; j++; }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])){ y += /^\s+$/.test(B[j]) ? esc(B[j]) : '<ins>' + esc(B[j]) + '</ins>'; j++; }
+    else { x += /^\s+$/.test(A[i]) ? esc(A[i]) : '<del>' + esc(A[i]) + '</del>'; i++; }
+  }
+  return [x, y];
+}
+const fixUids = new WeakMap(); let fixUidN = 0;
+const fixUid = r => { let u = fixUids.get(r); if (!u){ u = ++fixUidN; fixUids.set(r, u); } return u; };   /* a row keeps its summary through renumbering and other rows being deleted */
+function fixesOf(t){
+  if (!t) return [];
+  if (t === textOwner) saveTexts();
+  const secs = [], byKey = new Map();
+  const sec = (key, label, extra) => { let s = byKey.get(key); if (!s){ s = Object.assign({ key, label, items: [] }, extra || {}); byKey.set(key, s); secs.push(s); } return s; };
+  /* rubric rows, in rubric order */
+  const idTo = {};
+  t.rows.forEach((r, n) => {
+    const id = (r.id || "").trim(), oid = ((r.o && r.o.id) || "").trim(), isNew = !r.o || (!oid && !fixNorm(r.o.crit));
+    const label = "Rubric " + (id || oid || "row " + (n + 1)), key = "r:" + fixUid(r);
+    if (id) idTo[id.toUpperCase()] = key; if (oid && !idTo[oid.toUpperCase()]) idTo[oid.toUpperCase()] = key;
+    const s = sec(key, label, { id, kind: r.kind, crit: r.crit });
+    if (isNew){ s.added = true; s.items.push({ what: "Row added", to: fixVal("kind", r.kind) + " · weight " + (r.w || "?") + " · " + (r.crit || "") + (r.ts ? " · Timestamps: " + r.ts : "") + (r.ev ? " · " + fixVal("ev", r.ev) + (r.why ? " - " + r.why : "") : "") }); return; }
+    FIX_F.forEach(([k, name]) => { if (fixNorm(r[k]) !== fixNorm(r.o[k])) s.items.push({ what: name, from: fixVal(k, r.o[k]), to: fixVal(k, r[k]), k }); });
+  });
+  /* rows taken out */
+  try {
+    if (!t.manual && t.n != null){
+      const left = new Set(t.rows.map(r => r.o ? fixNorm(r.o.id) + "|" + fixNorm(r.o.crit) : ""));
+      parseTask(t.n).rows.forEach((o, k) => { if (left.has(fixNorm(o.id) + "|" + fixNorm(o.crit))) return;
+        const s = sec("d:" + (o.id || k), "Rubric " + (o.id || "row") + " (deleted)", { id: o.id, kind: o.kind, crit: o.crit, deleted: true });
+        s.items.push({ what: "Row deleted", from: fixVal("kind", o.kind) + " · weight " + (o.w || "?") + " · " + o.crit + (o.ts ? " · Timestamps: " + o.ts : "") + (o.ev ? " · " + fixVal("ev", o.ev) + (o.why ? " - " + o.why : "") : "") }); });
+    }
+  } catch (_) {}
+  /* Went Well / Went Wrong lines, filed under the criterion their tag names */
+  const orig = k => { try { return sc(t.n, k) || ""; } catch (_) { return ""; } };
+  [["good", "Went Well"], ["bad", "Went Wrong"]].forEach(([k, name]) => {
+    const A = orig(k).split("\n").filter(l => l.trim()), B = (t.text[k] != null ? t.text[k] : orig(k)).split("\n").filter(l => l.trim());
+    fixLineDiff(A, B).forEach(h => {
+      const del = h.del.slice(), add = h.add.slice(), pairs = [];
+      add.forEach(a => { const ids = lineIds(a).join(","), i = del.findIndex(d => lineIds(d).join(",") === ids); if (i >= 0) pairs.push([del.splice(i, 1)[0], a]); else pairs.push([null, a]); });
+      del.forEach(d => pairs.push([d, null]));
+      pairs.forEach(([d, a]) => {
+        const ids = lineIds(a || d), keys = [...new Set(ids.map(x => idTo[x]).filter(Boolean))];
+        const item = { what: name + (d && a ? " line" : a ? " line added" : " line removed"), from: d, to: a, notes: true };
+        if (keys.length) keys.forEach(kk => byKey.get(kk).items.push(item));
+        else sec("n:" + k, name).items.push(item);
+      });
+    });
+  });
+  /* the prompt and the Multi-Take moments */
+  [["prompt", "Prompt"], ["multi", "Multi-Take Moments"]].forEach(([k, name]) => {
+    const a = orig(k), b = t.text[k] != null ? t.text[k] : a;
+    if (fixNorm(a) !== fixNorm(b)) sec("x:" + k, name).items.push({ what: name, from: a, to: b, notes: true });
+  });
+  return secs.filter(s => s.items.length);
+}
+const fixRaw = s => s.items.map(it => it.what + ": " + (it.from != null && it.to != null ? "\"" + it.from + "\" → \"" + it.to + "\"" : it.to != null ? "\"" + it.to + "\"" : "\"" + it.from + "\"")).join("\n");
+const fixSumOf = (t, s) => { const x = t && t.fixSum && t.fixSum[s.key]; return x && x.h === hashText(fixRaw(s)) ? x.text : ""; };
+const fixPlain = (t, s) => s.label + " — " + (fixSumOf(t, s) || fixRaw(s));
+const fixHTMLcell = (t, s) => '<span>' + esc(s.label) + " — " + esc(fixSumOf(t, s) || fixRaw(s)).replace(/\n/g, "<br>") + '</span>';
+function fixItemHTML(it){
+  if (it.from != null && it.to != null){
+    const [x, y] = fixWordDiff(it.from, it.to);
+    return '<div class="fxi"><span class="fl">' + esc(it.what) + '</span><div class="fxold">' + x + '</div><div class="fxnew">' + y + '</div></div>';
+  }
+  return '<div class="fxi"><span class="fl">' + esc(it.what) + '</span><div class="' + (it.to != null ? "fxnew" : "fxold") + '">' + esc(it.to != null ? it.to : it.from) + '</div></div>';
+}
+let fixTimer = 0;
+const queueFixes = () => { clearTimeout(fixTimer); fixTimer = setTimeout(renderFixes, 350); };
+function renderFixes(){
+  const st = $("flagsStage"); if (!st || st.parentNode === $("flagsHome")) return;
+  let part = $("fixesPart"); if (!part){ part = document.createElement("div"); part.id = "fixesPart"; part.className = "fixespart"; st.appendChild(part); }
+  if (!cur){ part.innerHTML = ""; return; }
+  const list = fixesOf(cur), busy = !!cur._fixBusy;
+  const keep = {}; part.querySelectorAll("details.fxraw").forEach(d => { keep[d.closest(".fcard").dataset.k] = d.open; });
+  if (!list.length){ part.innerHTML = '<div class="fhead"><b>Fixes</b></div><div class="fempty">No changes to this task yet. Edits to the rubric (wording, timestamps, verdicts, reasons, added or deleted rows) and to Went Well or Went Wrong show up here, by criterion. Putting something back the way it was takes it off the list.</div>'; return; }
+  const anySum = list.some(s => fixSumOf(cur, s));
+  part.innerHTML = '<div class="fhead"><b>Fixes · ' + list.length + (list.length === 1 ? " section" : " sections") + ' changed</b><span class="fhbtns"><span class="tip" aria-live="polite"></span>'
+    + '<button class="fbtn" type="button" data-fix="sum"' + (busy ? " disabled" : "") + '>' + (busy ? "Summarizing…" : anySum ? "Summarize again" : "Summarize") + '</button>'
+    + '<button class="fbtn" type="button" data-fix="all">Copy all</button></span></div>'
+    + list.map(s => { const sum = fixSumOf(cur, s), open = s.key in keep ? keep[s.key] : !sum;
+        return '<div class="fcard fxcard" data-k="' + escA(s.key) + '"><div class="fsrc">'
+        + (s.id && !s.deleted && !s.added ? '<span class="ftag fxtag tslink" data-row="' + escA(s.id) + '" title="Show this row">' + esc(s.label) + '</span>' : '<span class="ftag fxtag">' + esc(s.label) + '</span>')
+        + '<span class="fbtns"><span class="tip" aria-live="polite"></span><button class="fbtn" type="button" data-fix="copy">Copy</button></span></div>'
+        + (s.crit && !s.added && !s.deleted ? '<div class="fquote">' + esc(s.crit) + '</div>' : "")
+        + (sum ? '<div class="fxsum">' + esc(sum) + '</div>' : "")
+        + '<details class="fxraw"' + (open ? " open" : "") + '><summary>Raw changes (' + s.items.length + ')</summary>' + s.items.map(fixItemHTML).join("") + '</details></div>'; }).join("");
+}
+async function fixesSummarize(tip){
+  const t = cur; if (!t || t._fixBusy) return;
+  const list = fixesOf(t); if (!list.length) return;
+  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for):"); if (!v) return; tcPass = v; }
+  t._fixBusy = true; renderFixes();
+  try {
+    const res = await fetch("/api/fixes", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass },
+      body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), sections: list.map(s => ({ key: s.key, label: s.label, criterion: s.crit || "", polarity: s.kind === "E" ? "Negative" : s.kind ? "Positive" : "", changes: fixRaw(s) })) }) });
+    if (res.status === 401){ tcPass = ""; throw new Error("Wrong password. Click Summarize to try again."); }
+    if (res.status === 404) throw new Error("api/fixes.js isn't on the site yet. Upload it with the other files, then redeploy.");
+    const d = await res.json().catch(() => ({})); if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
+    t.fixSum = t.fixSum || {};
+    (d.report.summaries || []).forEach(x => { const s = list.find(y => y.key === x.key); if (s && x.text) t.fixSum[s.key] = { h: hashText(fixRaw(s)), text: String(x.text).trim() }; });
+  } catch (e) { flash("Couldn't summarize the fixes: " + (e.message || e)); }
+  finally { t._fixBusy = false; if (t === cur){ const part = $("fixesPart"); if (part) part.querySelectorAll("details.fxraw").forEach(d => { d.open = false; }); renderFixes(); } }   /* summaries in: raw changes fold away */
+}
 const fitWhy = ta => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
 $("flagsStage").addEventListener("input", e => {
   const ta = e.target.closest(".fwhy"); if (!ta || !cur) return;
@@ -2115,6 +2264,12 @@ $("flagsStage").addEventListener("input", e => {
 $("flagsStage").addEventListener("click", e => {
   if (!cur) return;
   const link = e.target.closest(".tslink"); if (link){ openLink(link, $("flagsStage")); return; }
+  const fx = e.target.closest("[data-fix]");
+  if (fx){ const tip = fx.parentNode.querySelector(".tip"), list = fixesOf(cur);
+    if (fx.dataset.fix === "sum") fixesSummarize(tip);
+    else if (fx.dataset.fix === "all"){ if (list.length) copyRich(list.map(s => fixPlain(cur, s)).join("\n\n"), list.map(s => fixHTMLcell(cur, s)).join("<br><br>"), tip); }
+    else if (fx.dataset.fix === "copy"){ const s = list.find(x => x.key === fx.closest(".fcard").dataset.k); if (s) copyRich(fixPlain(cur, s), fixHTMLcell(cur, s), tip); }
+    return; }
   const b = e.target.closest("[data-fact]"); if (!b) return;
   const card = b.closest(".fcard"), tip = b.parentNode.querySelector(".tip");
   if (b.dataset.fact === "all"){ const list = flagsSorted(cur); copyRich(list.map(flagPlain).join("\n\n"), list.map(flagHTML).join("<br><br>"), tip); return; }
@@ -7200,7 +7355,7 @@ function saveNow(){
   }
   ind.textContent = "Saved " + fmtClock(at); ind.classList.remove("err");
 }
-function scheduleSave(){ if (!saveKey) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, SAVE_DELAY); }
+function scheduleSave(){ if (typeof queueFixes === "function") queueFixes(); if (!saveKey) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, SAVE_DELAY); }
 function clearSave(){ clearTimeout(saveTimer); saveTimer = null; if (saveKey) lsDel(saveKey); $("saveInd").textContent = "Downloaded"; $("saveInd").classList.remove("err"); }
 function offerRestore(){
   let saved = null; try { saved = JSON.parse(lsGet(saveKey) || "null"); } catch (_) {}
@@ -7452,7 +7607,8 @@ LINKED.forEach(id => {
     liveUpdate();
     if (id === "notesBad") editBadLabels();
     if (id === "notesGood") editGoodLabels();
-    if (id === "notesGood" || id === "notesBad" || id === "notesMulti"){ saveTexts(); refreshChips(); }   /* the rubric's "Generated" buttons read the notes' out times */
+    if (id === "notesGood" || id === "notesBad" || id === "notesMulti"){ saveTexts(); refreshChips(); }
+    if (typeof queueFixes === "function") queueFixes();   /* the Fixes list in the Flags tab */   /* the rubric's "Generated" buttons read the notes' out times */
   });
   renderNoteView(ta);
 });
