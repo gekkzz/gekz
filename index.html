@@ -115,6 +115,7 @@ body.vresizing{cursor:ns-resize;user-select:none}
 .ctl .ts{width:auto;padding:0 10px;border:1px solid var(--line);font:600 14px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 .dur{color:var(--mut);font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .tip{color:var(--mut);font-size:12px;min-width:56px}
+.wcount{color:var(--mut);font-size:12.5px;white-space:nowrap;margin-right:6px;font-variant-numeric:tabular-nums}
 /* "Copied" / "Past end of clip" float above the time instead of taking room in the bar */
 .tswrap{position:relative;display:inline-flex}
 .ctl .tip{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);min-width:0;white-space:nowrap;pointer-events:none;background:#000;color:#fff;border:1px solid #444;border-radius:6px;padding:2px 8px}
@@ -688,7 +689,7 @@ td.id{width:64px}
         <div class="pbox">
           <div class="pbar"><label for="notesPrompt">Prompt</label>
             <button class="btn o-cyan" id="tcRun">Test Against Rubric</button>
-            <span class="nact"><button class="btn sq" id="pfsDown" aria-label="Decrease font size" title="Smaller text">&minus;</button><span class="tip" id="pfsVal" aria-live="polite">15px</span><button class="btn sq" id="pfsUp" aria-label="Increase font size" title="Larger text">+</button></span></div>
+            <span class="nact"><span class="wcount" id="pWords" aria-live="polite"></span><button class="btn sq" id="pfsDown" aria-label="Decrease font size" title="Smaller text">&minus;</button><span class="tip" id="pfsVal" aria-live="polite">15px</span><button class="btn sq" id="pfsUp" aria-label="Increase font size" title="Larger text">+</button></span></div>
           <textarea id="notesPrompt" class="notes pnotes" spellcheck="false" placeholder="The task's prompt (column C) appears here"></textarea>
         </div>
         <div id="tc" class="tc" hidden>
@@ -708,7 +709,7 @@ td.id{width:64px}
       <div class="empty" id="testGoldEmpty">No golden edit for this task yet. Use Load videos from MEGA, or Upload Golden Edit.</div></div>
     <div class="pcol tcol">
       <div class="pbox" id="tsPromptBox">
-        <div class="pbar"><label for="testPrompt">Prompt</label><span class="nact"><button class="btn sq" id="tsfsDown" aria-label="Decrease font size" title="Smaller text">&minus;</button><span class="tip" id="tsfsVal" aria-live="polite">15px</span><button class="btn sq" id="tsfsUp" aria-label="Increase font size" title="Larger text">+</button></span></div>
+        <div class="pbar"><label for="testPrompt">Prompt</label><span class="nact"><span class="wcount" id="tsPWords" aria-live="polite"></span><button class="btn sq" id="tsfsDown" aria-label="Decrease font size" title="Smaller text">&minus;</button><span class="tip" id="tsfsVal" aria-live="polite">15px</span><button class="btn sq" id="tsfsUp" aria-label="Increase font size" title="Larger text">+</button></span></div>
         <textarea id="testPrompt" class="notes pnotes" spellcheck="false" placeholder="The task's prompt (column C) appears here"></textarea>
       </div>
       <div class="tsrow">
@@ -7775,6 +7776,11 @@ function formatAdvice(name, f){
 
 $("taskbar").hidden = false; fillTaskSel(); selectTask(MANUAL);   /* Manual is open until a sheet task is picked */
 sheetRestore();   /* last: everything above is set up */
+/* word counts beside the prompt boxes' text-size buttons (Prompt and Prompt Builder); the boxes are also filled by code, so they are checked twice a second */
+(() => { const pairs = [["notesPrompt", "pWords"], ["testPrompt", "tsPWords"]], last = {};
+  const tick = () => pairs.forEach(([ta, out]) => { const a = $(ta), o = $(out); if (!a || !o) return; const v = a.value; if (last[ta] === v) return; last[ta] = v;
+    const n = (v.match(/\S+/g) || []).length; o.textContent = n ? n.toLocaleString() + (n === 1 ? " word" : " words") : ""; });
+  pairs.forEach(([ta]) => { const a = $(ta); if (a) a.addEventListener("input", tick); }); setInterval(tick, 500); tick(); })();
 </script>
 </body>
 </html>
