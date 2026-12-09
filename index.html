@@ -543,6 +543,10 @@ td.kind .kindb{margin-top:5px}
 .whynote.busy{color:var(--mut)}
 .whygo{all:unset;cursor:pointer;margin-left:4px;padding:1px 8px;border:1px solid #9a7a26;border-radius:6px;color:#f2cc60;font-weight:600}
 .whygo:hover{background:rgba(227,179,65,.12)}
+.trimnote{font-size:12.5px;color:#e3b341;margin-top:8px;line-height:1.45}
+.trimnote.busy,.trimnote.done{color:var(--mut)}
+.trimskip{all:unset;cursor:pointer;margin-left:6px;padding:1px 8px;border:1px solid var(--line);border-radius:6px;color:var(--mut)}
+.trimskip:hover{color:var(--fg);border-color:var(--mut)}
 .kindb:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 td.c-ts{min-width:220px;max-width:300px}
 td.c-why{min-width:240px;max-width:360px}
@@ -1282,7 +1286,7 @@ function draw(){
       <td class="kind" data-label="Type"><button class="kindb ${r.kind}" data-n="${n}" title="Click to switch between positive (I) and negative (E). Writing 'The video should not' switches it too.">${r.kind === "E" ? "Negative" : "Positive"}</button></td>
       <td class="w" data-label="Weight">${t("w")}</td>
       <td class="crit" data-label="Criterion">${t("crit")}</td>
-      <td class="c-ts" data-label="Timestamps">${t("ts", "No timestamps")}<div class="chips">${chipsHTML(r, n)}</div></td>
+      <td class="c-ts" data-label="Timestamps">${t("ts", "No timestamps")}<div class="chips">${chipsHTML(r, n)}</div>${trimNote(r)}</td>
       <td class="c-ev"><div class="ev"><button class="p${r.ev==="p"?" on":""}" data-n="${n}" data-v="p">Pass</button><button class="f${r.ev==="f"?" on":""}" data-n="${n}" data-v="f">Fail</button></div></td>
       <td class="c-why" data-label="Reason">${t("why", "Reason for the verdict")}${whyNote(r)}</td>
       <td class="act"><button class="flagb${flagHas(cur, rowKey(r, n)) ? " on" : ""}" data-n="${n}" title="Flag this row (copied from the Flags tab)">${FLAG_SVG}<span>${flagHas(cur, rowKey(r, n)) ? "Flagged" : "Flag"}</span></button><button class="del" data-n="${n}" aria-label="Delete row ${escA(r.id || n + 1)}">Delete</button></td></tr>`;
@@ -1314,9 +1318,11 @@ $("body").addEventListener("input", e => {
   fit(a); mark(a); dirty = true; scheduleSave();
   if (k === "w") score();
   if (k === "crit") polarityWatch(r, a);
+  { const ts = trimState.get(r); if (ts && ts.done && (k === "crit" || k === "ts")){ ts.done = null; refreshTrim(r); } }
   if (k === "ts"){ a.parentElement.querySelector(".chips").innerHTML = chipsHTML(r, +a.dataset.n); applyFilter(); liveUpdate(); }
 });
-$("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") e.target._undoOpen = false; });   /* the notes update only from the row's Update button, never from clicking away */
+$("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA"){ e.target._undoOpen = false;
+  if (cur && (e.target.dataset.k === "ts" || e.target.dataset.k === "crit")){ const r = rowOf(e.target); if (r) refreshTrim(r); } } });   /* removed timestamps are offered once you leave the field */   /* the notes update only from the row's Update button, never from clicking away */
 window.addEventListener("resize", () => document.querySelectorAll("#body textarea").forEach(fit));
 window.addEventListener("beforeunload", () => { saveNow(); });   /* edits are autosaved in this browser, so no leave warning */
 function textsChanged(){ return tasks.some(t => Object.keys(TEXTS).some(k => t.text[k] !== sc(t.n, k))); }
@@ -1328,6 +1334,9 @@ $("body").addEventListener("click", e => {
   if (b.dataset.gold != null){ chipCur(b); viewGold(+b.dataset.gold, -1, +b.dataset.end); return; }
   if (b.dataset.goldfind != null){ goldFind(+b.dataset.goldfind); return; }
   if (b.dataset.goldnf != null){ goldWhy(+b.dataset.goldnf); return; }
+  if (b.dataset.trim != null){ trimRun(cur.rows[+b.dataset.trim]); return; }
+  if (b.dataset.trimskip != null){ const r = cur.rows[+b.dataset.trimskip]; trOf(r).skip = trimSig(trimRemoved(r)); refreshTrim(r); return; }
+  if (b.dataset.trimundo != null){ trimUndo(cur.rows[+b.dataset.trimundo]); return; }
   if (b.classList.contains("chip")){
     const tr = b.closest("tr"), a = tr && tr.querySelector("[data-n]");
     if (a){ const row = +a.dataset.n, spec = b.dataset.t.trim(), list = tsItems("rub"), i = list.findIndex(x => x.row === row && x.spec === spec);
@@ -1555,6 +1564,128 @@ function revertStash(r, s){
   const to = (cur.text[s.toSide] || "").split("\n"), k = to.indexOf(s.added); if (k >= 0) to.splice(k, 1);
   cur.text[s.fromSide] = from.join("\n"); cur.text[s.toSide] = to.join("\n");
   noteViewsSet(cur); dirty = true; scheduleSave();
+}
+
+/* ---------- a timestamp taken out of a row: offer to take its wording out of the criterion too ----------
+   The criterion usually lists its alternatives in the same order as its timestamps, and ends with them in
+   parentheses ("(Clip 1 0:21.73-0:26.80 or Clip 1 0:13.23-0:19.23)"). A timestamp the criterion still names but the
+   Timestamps field no longer has counts as removed. After you leave the Timestamps field, a note under it offers
+   Update criterion: Claude (api/trim.js) drops that alternative's wording and its timestamp from the criterion, and
+   rewrites the reason and the row's Went Well / Went Wrong entries where they describe it. The tags lose the
+   timestamp. Undo puts everything back until the row is edited again. Without Claude, only the timestamps are
+   taken out (from the parentheses and the tags). */
+const trimState = new WeakMap();                       /* row -> { busy, done: snapshot for Undo, skip: dismissed signature } */
+const trOf = r => { let s = trimState.get(r); if (!s){ s = {}; trimState.set(r, s); } return s; };
+const TS_IN_TEXT = () => new RegExp("([A-Za-z][\\w .-]{0,40}?)\\s+((?:\\d+:)?\\d+:[0-5]\\d(?:\\.\\d{1,3})?)\\s*(?:-|\\u2013|\\u2014|to)\\s*((?:\\d+:)?\\d+:[0-5]\\d(?:\\.\\d{1,3})?)", "g");
+const tsSame = (p, q) => p && q && (normName(p.name) === normName(q.name) || normName(p.name).endsWith(normName(q.name)) || normName(q.name).endsWith(normName(p.name)))
+  && Math.abs(p.sec - q.sec) < 0.015 && Math.abs((p.end != null ? p.end : p.sec) - (q.end != null ? q.end : q.sec)) < 0.015;
+/* timestamps the criterion names that the Timestamps field no longer has: [{ text, p }] */
+function trimRemoved(r){
+  const keep = (r.ts || "").split(";").map(x => parseTs(x.trim())).filter(Boolean), out = [], re = TS_IN_TEXT();
+  let m; const crit = r.crit || "";
+  while ((m = re.exec(crit))){
+    /* the clip name is the last "Clip N"-like run before the times (the criterion's own words come before it) */
+    const nm = (m[1].match(/([A-Za-z][\w.-]*\s*\d[\w.-]*|[A-Za-z][\w.-]*)\s*$/) || [m[1]])[0].trim();
+    const p = { name: nm, sec: tSecs(m[2]), end: tSecs(m[3]) };
+    if (!keep.some(q => tsSame(p, q)) && !out.some(x => tsSame(x.p, p))) out.push({ text: nm + " " + m[2] + "-" + m[3], p });
+  }
+  return out;
+}
+const trimSig = list => list.map(x => normName(x.p.name) + "@" + x.p.sec.toFixed(2) + "-" + x.p.end.toFixed(2)).join("|");
+function trimNote(r){
+  if (!cur) return "";
+  const st = trimState.get(r) || {}, n = cur.rows.indexOf(r);
+  if (st.busy) return '<div class="trimnote busy">Updating the criterion…</div>';
+  const list = trimRemoved(r);
+  if (list.length && (r.ts || "").trim() && trimSig(list) !== st.skip)
+    return '<div class="trimnote">' + list.map(x => esc(x.text)).join(" and ") + (list.length === 1 ? " was" : " were") + " taken out of the timestamps but the criterion still describes "
+      + (list.length === 1 ? "it" : "them") + '. <button type="button" class="whygo" data-trim="' + n + '">Update criterion</button><button type="button" class="trimskip" data-trimskip="' + n + '">Keep as is</button></div>';
+  if (st.done) return '<div class="trimnote done">' + esc(st.done.msg) + ' <button type="button" class="trimskip" data-trimundo="' + n + '">Undo</button></div>';
+  return "";
+}
+function refreshTrim(r){
+  const tr = rowEls()[cur.rows.indexOf(r)]; if (!tr) return;
+  const cell = tr.querySelector("td.c-ts"); if (!cell) return;
+  const old = cell.querySelector(".trimnote"), h = trimNote(r);
+  if (old && old.outerHTML === h) return;              /* unchanged: leave it, so a click on its button isn't lost */
+  if (old) old.remove(); if (h) cell.insertAdjacentHTML("beforeend", h);
+}
+/* deterministic fallback / safety net: take the timestamps out of the trailing parentheses */
+function trimParens(crit, list){
+  let s = crit;
+  list.forEach(x => {
+    const re = TS_IN_TEXT(); let m, hit = null;
+    while ((m = re.exec(s))){ const nm = (m[1].match(/([A-Za-z][\w.-]*\s*\d[\w.-]*|[A-Za-z][\w.-]*)\s*$/) || [m[1]])[0].trim();
+      if (tsSame({ name: nm, sec: tSecs(m[2]), end: tSecs(m[3]) }, x.p)){ const at = m.index + m[1].length - nm.length; hit = { at, len: m.index + m[0].length - at }; break; } }
+    if (!hit) return;
+    const before = s.slice(0, hit.at), after = s.slice(hit.at + hit.len);
+    /* drop one joiner next to it: " or ", ", ", "; " */
+    const a = after.match(/^\s*(?:,?\s*or|,|;|and)\s+/i), b = before.match(/(?:,?\s*or|,|;|and)\s*$/i);
+    s = a ? before + after.slice(a[0].length) : b ? before.slice(0, before.length - b[0].length) + after : before + after;
+  });
+  return s.replace(/\(\s*\)/g, "").replace(/\s+([).,])/g, "$1").replace(/\(\s+/g, "(").replace(/\s{2,}/g, " ").trim();
+}
+function tagDrop(line, list){
+  const m = NOTE_TAG.exec(line); if (!m) return line;
+  const parts = m[1].split(",").map(s => s.trim()).filter(s => { const p = parseTs(s); return !(p && list.some(x => tsSame(p, x.p))); });
+  return "[" + parts.join(", ") + "] " + lineProse(line);
+}
+async function trimRun(r){
+  const t = cur, st = trOf(r), id = (r.id || "").trim().toUpperCase(), list = trimRemoved(r);
+  if (!list.length || st.busy) return;
+  saveTexts();
+  const lines = [];
+  ["good", "bad"].forEach(side => (t.text[side] || "").split("\n").forEach((l, i) => { if (id && lineIds(l).includes(id)) lines.push({ side, i, l }); }));
+  st.busy = true; refreshTrim(r);
+  let rep = null;
+  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for). Cancel to only take the timestamps out:"); if (v) tcPass = v; }
+  if (tcPass){
+    try {
+      const res = await fetch("/api/trim", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass },
+        body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), row: { id: r.id, kind: r.kind, crit: r.crit, ts: r.ts, verdict: r.ev === "f" ? "fail" : r.ev === "p" ? "pass" : "", reason: r.why },
+          removed: list.map(x => x.text), notes: lines.map((x, k) => ({ k, side: x.side === "good" ? "Went Well" : "Went Wrong", text: lineProse(x.l) })) }) });
+      if (res.status === 401){ tcPass = ""; throw new Error("wrong password"); }
+      if (res.status === 404) throw new Error("api/trim.js isn't on the site yet");
+      const d = await res.json().catch(() => ({})); if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
+      rep = d.report;
+    } catch (e) { flash("Claude couldn't update the criterion (" + (e.message || e) + "): only the timestamps were taken out."); }
+  }
+  st.busy = false;
+  if (cur !== t || !t.rows.includes(r)){ return; }
+  const snap = { crit: r.crit, why: r.why, notes: [] };
+  let crit = rep && typeof rep.crit === "string" && rep.crit.trim() ? rep.crit.trim() : r.crit;
+  if (trimRemoved({ crit, ts: r.ts }).some(x => list.some(y => tsSame(x.p, y.p)))) crit = trimParens(crit, list);   /* the timestamps go even if Claude left them */
+  r.crit = crit;
+  if (rep && typeof rep.reason === "string" && rep.reason.trim() && rep.reason.trim() !== (r.why || "").trim()) r.why = rep.reason.trim();
+  const rw = {}; ((rep && rep.notes) || []).forEach(x => { if (x && Number.isInteger(x.k)) rw[x.k] = String(x.text == null ? "" : x.text); });
+  const sides = { good: (t.text.good || "").split("\n"), bad: (t.text.bad || "").split("\n") };
+  lines.forEach((x, k) => {
+    const arr = sides[x.side], j = arr.indexOf(x.l); if (j < 0) return;
+    let now = tagDrop(x.l, list);
+    if (k in rw){ const txt = lineProse(rw[k]).trim().replace(/\s+/g, " ");
+      if (!txt && lineIds(x.l).length === 1) now = null; else if (txt) now = NOTE_TAG.exec(now)[0].trimEnd() + " " + txt; }
+    if (now === x.l) return;
+    snap.notes.push({ side: x.side, idx: j, orig: x.l, now });
+    if (now === null) arr.splice(j, 1); else arr[j] = now;
+  });
+  t.text.good = sides.good.join("\n"); t.text.bad = sides.bad.join("\n");
+  const what = [rep && crit !== snap.crit ? "criterion" : crit !== snap.crit ? "criterion's timestamps" : "", r.why !== snap.why ? "reason" : "", snap.notes.length ? snap.notes.length + (snap.notes.length === 1 ? " note" : " notes") : ""].filter(Boolean);
+  snap.msg = what.length ? "Updated the " + what.join(", ").replace(/, ([^,]*)$/, " and $1") + "." : "Nothing in the criterion needed changing.";
+  st.done = what.length ? snap : null;
+  pushUndo({ type: "edit", r, k: "crit", before: snap.crit });
+  draw(); noteViewsSet(t); dirty = true; scheduleSave(); refreshChips();
+  flash((r.id || "").trim() + ": " + snap.msg.toLowerCase().replace(/^./, c => c.toUpperCase()));
+}
+function trimUndo(r){
+  const st = trimState.get(r); if (!st || !st.done) return;
+  const s = st.done; saveTexts();
+  r.crit = s.crit; r.why = s.why;
+  s.notes.slice().reverse().forEach(o => { const arr = (cur.text[o.side] || "").split("\n");
+    if (o.now === null) arr.splice(Math.min(o.idx, arr.length), 0, o.orig); else { const k = arr.indexOf(o.now); if (k >= 0) arr[k] = o.orig; }
+    cur.text[o.side] = arr.join("\n"); });
+  st.done = null; st.skip = trimSig(trimRemoved(r));   /* put back as it was: not offered again for the same timestamps */
+  draw(); noteViewsSet(cur); dirty = true; scheduleSave(); refreshChips();
+  flash((r.id || "").trim() + " is back as it was.");
 }
 
 /* ---------- undo (per task) ---------- */
