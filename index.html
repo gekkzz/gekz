@@ -336,6 +336,8 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 @container (max-width:520px){.keys{gap:2px 8px}.keys .kl{display:none}}
 @container (max-width:420px){.keys{font-size:11px;gap:2px 8px}.keys > span:nth-child(3){display:none}}   /* very narrow: Space - Play/Pause goes too */   /* "Hold A or D to scrub" goes: A and D are already listed */
 .sbsbody{min-width:0}
+.sbsbody.prm .sbspcol{position:sticky;top:12px}
+.sbsbody.prm .sbspcol .side{max-height:none}
 .sbsbody.flg{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 .sbsbody.rub{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 .sbsnote{padding:48px 18px;text-align:center;color:var(--mut);border:1px dashed var(--line);border-radius:10px}
@@ -689,7 +691,7 @@ td.id{width:64px}
     <div class="stage" id="promptVid"><div id="goldStage"></div>
       <div class="empty" id="goldEmpty">No golden edit for this task yet. Use Load videos from MEGA, or Upload Golden Edit.</div></div>
     <div class="pcol">
-      <div class="stage pstage">
+      <div class="stage pstage" id="pStage">
         <div class="pbox">
           <div class="pbar"><label for="notesPrompt">Prompt</label>
             <button class="btn o-cyan" id="tcRun">Test Against Rubric</button>
@@ -838,6 +840,7 @@ td.id{width:64px}
   </div>
 </section>
 
+<div id="sbsPromptHome" hidden><div class="pcol sbspcol" id="sbsPromptCol"><div class="side" id="sbsPromptSlot"></div></div></div>
 <div id="flagsHome" hidden><div id="flagsStage" class="flagsstage"></div></div>
 <section id="p-verdicts" hidden>
   <div class="split even">
@@ -1354,6 +1357,7 @@ $("body").addEventListener("input", e => {
   if (k === "w") score();
   if (k === "crit") polarityWatch(r, a);
   { const ts = trimState.get(r); if (ts && ts.done && (k === "crit" || k === "ts")){ ts.done = null; refreshTrim(r); } }
+  { const sy = syncState.get(r); if (sy && sy.done && (k === "crit" || k === "ts" || k === "why")){ sy.done = null; refreshTrim(r); } }
   if (k === "ts"){ a.parentElement.querySelector(".chips").innerHTML = chipsHTML(r, +a.dataset.n); applyFilter(); liveUpdate(); }
 });
 $("body").addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA"){ e.target._undoOpen = false;
@@ -1372,6 +1376,9 @@ $("body").addEventListener("click", e => {
   if (b.dataset.trim != null){ trimRun(cur.rows[+b.dataset.trim]); return; }
   if (b.dataset.trimskip != null){ const r = cur.rows[+b.dataset.trimskip]; trOf(r).skip = trimSig(trimRemoved(r)); refreshTrim(r); return; }
   if (b.dataset.trimundo != null){ trimUndo(cur.rows[+b.dataset.trimundo]); return; }
+  if (b.dataset.sync != null){ syRun(cur.rows[+b.dataset.sync]); return; }
+  if (b.dataset.syncskip != null){ const r = cur.rows[+b.dataset.syncskip]; const sy = syOf(r); sy.base = { crit: r.crit, ts: r.ts }; refreshTrim(r); return; }
+  if (b.dataset.syncundo != null){ syUndo(cur.rows[+b.dataset.syncundo]); return; }
   if (b.classList.contains("chip")){
     const tr = b.closest("tr"), a = tr && tr.querySelector("[data-n]");
     if (a){ const row = +a.dataset.n, spec = b.dataset.t.trim(), list = tsItems("rub"), i = list.findIndex(x => x.row === row && x.spec === spec);
@@ -1636,7 +1643,7 @@ function trimNote(r){
     return '<div class="trimnote">' + list.map(x => esc(x.text)).join(" and ") + (list.length === 1 ? " was" : " were") + " taken out of the timestamps but the criterion still describes "
       + (list.length === 1 ? "it" : "them") + '. <button type="button" class="whygo" data-trim="' + n + '">Update criterion</button><button type="button" class="trimskip" data-trimskip="' + n + '">Keep as is</button></div>';
   if (st.done) return '<div class="trimnote done">' + esc(st.done.msg) + ' <button type="button" class="trimskip" data-trimundo="' + n + '">Undo</button></div>';
-  return "";
+  return syNote(r);                                    /* otherwise: the criterion edited in general */
 }
 function refreshTrim(r){
   const tr = rowEls()[cur.rows.indexOf(r)]; if (!tr) return;
@@ -1707,6 +1714,7 @@ async function trimRun(r){
   const what = [rep && crit !== snap.crit ? "criterion" : crit !== snap.crit ? "criterion's timestamps" : "", r.why !== snap.why ? "reason" : "", snap.notes.length ? snap.notes.length + (snap.notes.length === 1 ? " note" : " notes") : ""].filter(Boolean);
   snap.msg = what.length ? "Updated the " + what.join(", ").replace(/, ([^,]*)$/, " and $1") + "." : "Nothing in the criterion needed changing.";
   st.done = what.length ? snap : null;
+  { const sy = syOf(r); snap.syBase = sy.base; sy.base = { crit: r.crit, ts: r.ts }; sy.done = null; }   /* the notes were updated with it */
   pushUndo({ type: "edit", r, k: "crit", before: snap.crit });
   draw(); noteViewsSet(t); dirty = true; scheduleSave(); refreshChips();
   flash((r.id || "").trim() + ": " + snap.msg.toLowerCase().replace(/^./, c => c.toUpperCase()));
@@ -1726,8 +1734,103 @@ function trimUndo(r){
     if (o.now === null) arr.splice(Math.min(o.idx, arr.length), 0, o.orig); else { const k = arr.indexOf(o.now); if (k >= 0) arr[k] = o.orig; }
     cur.text[o.side] = arr.join("\n"); });
   st.done = null; st.skip = trimSig(trimRemoved(r));   /* put back as it was: not offered again for the same timestamps */
+  { const sy = syOf(r); sy.base = s.syBase; }
   draw(); noteViewsSet(cur); dirty = true; scheduleSave(); refreshChips();
   flash((r.id || "").trim() + " is back as it was.");
+}
+
+/* ---------- a criterion edited: offer to bring the reason and Went Well / Went Wrong in line ----------
+   The notes and the reason were written for the criterion as it was. When you change a row's wording or its
+   timestamps and leave the field, a note under it offers Update notes: Claude (api/sync.js) gets the criterion before
+   and after, the reason and the row's tagged entries, and rewrites only what the edit makes wrong; the entries' tags
+   follow the new timestamps. Undo puts the notes and reason back. A weight change alone doesn't ask (nothing in the
+   notes depends on it; the score updates by itself). Without Claude, only the tags follow the new timestamps. */
+const syncState = new WeakMap();                       /* row -> { base: { crit, ts }, busy, done, skip } */
+const syOf = r => { let s = syncState.get(r); if (!s){ s = {}; syncState.set(r, s); } return s; };
+const syBase = r => { const st = syncState.get(r); return st && st.base ? st.base : { crit: (r.o && r.o.crit) || "", ts: (r.o && r.o.ts) || "" }; };
+const tsList = s => String(s || "").split(";").map(x => parseTs(x.trim())).filter(Boolean);
+const tsSetSame = (a, b) => { const A = tsList(a), B = tsList(b); return A.length === B.length && A.every(p => B.some(q => tsSame(p, q))); };
+const sySig = r => fixNorm(r.crit) + "|" + tsList(r.ts).map(p => normName(p.name) + p.sec.toFixed(2) + "-" + (p.end != null ? p.end : p.sec).toFixed(2)).join(",");
+/* the row's wording or timestamps differ from what its notes were written for, and there is something to update */
+function syPending(r){
+  if (!cur || !(r.id || "").trim() || !r.o || !fixNorm(r.o.crit)) return false;
+  const st = syncState.get(r) || {}, b = syBase(r);
+  if (fixNorm(r.crit) === fixNorm(b.crit) && tsSetSame(r.ts, b.ts)) return false;
+  if (st.skip === sySig(r)) return false;
+  const id = r.id.trim().toUpperCase();
+  return !!(r.why || "").trim() || ["good", "bad"].some(k => (cur.text[k] || "").split("\n").some(l => lineIds(l).includes(id)));
+}
+function syNote(r){
+  const st = syncState.get(r) || {}, n = cur.rows.indexOf(r);
+  if (st.busy) return '<div class="trimnote busy">Updating the reason, Went Well and Went Wrong…</div>';
+  if (syPending(r)) return '<div class="trimnote">This criterion changed. Its reason and its Went Well / Went Wrong entries were written for the old version. '
+    + '<button type="button" class="whygo" data-sync="' + n + '">Update notes</button><button type="button" class="trimskip" data-syncskip="' + n + '">Keep as is</button></div>';
+  if (st.done) return '<div class="trimnote done">' + esc(st.done.msg) + ' <button type="button" class="trimskip" data-syncundo="' + n + '">Undo</button></div>';
+  return "";
+}
+/* a note's tag follows the row's timestamps: old ones that are gone come out; an entry only about this row gets the new ones */
+function syTag(line, oldTs, newTs, only){
+  const m = NOTE_TAG.exec(line); if (!m) return line;
+  const O = tsList(oldTs), N = tsList(newTs);
+  let parts = m[1].split(",").map(x => x.trim()).filter(Boolean).filter(x => { const p = parseTs(x); return !(p && O.some(q => tsSame(p, q)) && !N.some(q => tsSame(p, q))); });
+  if (only) N.forEach(q => { if (!parts.some(x => { const p = parseTs(x); return p && tsSame(p, q); })) parts.push(q.name + " " + fcFmt2(q.sec) + (q.end != null ? "-" + fcFmt2(q.end) : "")); });
+  return "[" + parts.join(", ") + "] " + lineProse(line);
+}
+const fcFmt2 = t => { const m = Math.floor(t / 60), x = t - m * 60; return m + ":" + x.toFixed(2).padStart(5, "0"); };
+async function syRun(r){
+  const t = cur, st = syOf(r), id = (r.id || "").trim().toUpperCase(), before = syBase(r);
+  if (st.busy) return;
+  saveTexts();
+  const lines = [];
+  ["good", "bad"].forEach(side => (t.text[side] || "").split("\n").forEach(l => { if (lineIds(l).includes(id)) lines.push({ side, l }); }));
+  st.busy = true; refreshTrim(r);
+  let rep = null;
+  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for). Cancel to only update the notes' timestamps:"); if (v) tcPass = v; }
+  if (tcPass){
+    try {
+      const res = await fetch("/api/sync", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass },
+        body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), before, row: { id: r.id, kind: r.kind, crit: r.crit, ts: r.ts, verdict: r.ev === "f" ? "fail" : r.ev === "p" ? "pass" : "", reason: r.why },
+          notes: lines.map((x, k) => ({ k, side: x.side === "good" ? "Went Well" : "Went Wrong", shared: lineIds(x.l).length > 1, text: lineProse(x.l) })) }) });
+      if (res.status === 401){ tcPass = ""; throw new Error("wrong password"); }
+      if (res.status === 404) throw new Error("api/sync.js isn't on the site yet");
+      const d = await res.json().catch(() => ({})); if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
+      rep = d.report;
+    } catch (e) { flash("Claude couldn't update the notes (" + (e.message || e) + "): only their timestamps were updated."); }
+  }
+  st.busy = false;
+  if (cur !== t || !t.rows.includes(r)) return;
+  const snap = { why: r.why, base: before, notes: [] };
+  if (rep && rep.reason && rep.reason.trim() && rep.reason.trim() !== (r.why || "").trim()) r.why = rep.reason.trim();
+  const rw = {}; ((rep && rep.notes) || []).forEach(x => { if (x && Number.isInteger(x.k)) rw[x.k] = String(x.text == null ? "" : x.text); });
+  const sides = { good: (t.text.good || "").split("\n"), bad: (t.text.bad || "").split("\n") };
+  lines.forEach((x, k) => {
+    const arr = sides[x.side], j = arr.indexOf(x.l); if (j < 0) return;
+    const only = lineIds(x.l).length === 1;
+    let now = syTag(x.l, before.ts, r.ts, only);
+    if (k in rw){ const txt = lineProse(rw[k]).trim().replace(/\s+/g, " ");
+      if (!txt && only) now = null; else if (txt) now = NOTE_TAG.exec(now)[0].trimEnd() + " " + txt; }
+    if (now === x.l) return;
+    snap.notes.push({ side: x.side, idx: j, orig: x.l, now });
+    if (now === null) arr.splice(j, 1); else arr[j] = now;
+  });
+  t.text.good = sides.good.join("\n"); t.text.bad = sides.bad.join("\n");
+  st.base = { crit: r.crit, ts: r.ts }; st.skip = null;
+  const what = [r.why !== snap.why ? "reason" : "", snap.notes.length ? snap.notes.length + (snap.notes.length === 1 ? " note" : " notes") : ""].filter(Boolean);
+  snap.msg = what.length ? "Updated the " + what.join(" and ") + " to match the criterion." : "The reason and notes already matched the criterion.";
+  st.done = what.length ? snap : null;
+  draw(); noteViewsSet(t); dirty = true; scheduleSave(); refreshChips();
+  flash((r.id || "").trim() + ": " + snap.msg);
+}
+function syUndo(r){
+  const st = syncState.get(r); if (!st || !st.done) return;
+  const s = st.done; saveTexts();
+  r.why = s.why;
+  s.notes.slice().reverse().forEach(o => { const arr = (cur.text[o.side] || "").split("\n");
+    if (o.now === null) arr.splice(Math.min(o.idx, arr.length), 0, o.orig); else { const k = arr.indexOf(o.now); if (k >= 0) arr[k] = o.orig; }
+    cur.text[o.side] = arr.join("\n"); });
+  st.base = s.base; st.done = null; st.skip = sySig(r);   /* put back: not offered again for the same edit */
+  draw(); noteViewsSet(cur); dirty = true; scheduleSave(); refreshChips();
+  flash((r.id || "").trim() + ": the reason and notes are back as they were.");
 }
 
 /* ---------- undo (per task) ---------- */
@@ -3505,12 +3608,16 @@ async function tsEncode(fr, prog){
 /* the last few videos read whole from MEGA stay available to the other tools in this tab (the browser keeps their
    data on disk, not in the page), so a scan then a check of the same big clip downloads it once, not twice: MEGA's
    download allowance runs out fast on hour-long 4K clips */
-const tsBlobKeep = new Map();
+const tsBlobKeep = new Map(), TS_KEEP_MAX = 1.5e9;
 async function tsBlob(url, sig, prog, type){
   if (url.startsWith("blob:")) return (await fetch(url, { signal: sig })).blob();
   const kept = tsBlobKeep.get(url); if (kept){ tsBlobKeep.delete(url); tsBlobKeep.set(url, kept); return kept; }
   const bl = await tsBlobFetch(url, sig, prog, type);
-  tsBlobKeep.set(url, bl); while (tsBlobKeep.size > 4) tsBlobKeep.delete(tsBlobKeep.keys().next().value);
+  tsBlobKeep.set(url, bl);
+  /* the last few downloads are kept for the other tools, but not more than about 1.5 GB in all (the oldest go first;
+     the newest always stays): several big source clips held at once slow the whole browser down */
+  const total = () => [...tsBlobKeep.values()].reduce((a, x) => a + (x.size || 0), 0);
+  while (tsBlobKeep.size > 1 && (tsBlobKeep.size > 4 || total() > TS_KEEP_MAX)) tsBlobKeep.delete(tsBlobKeep.keys().next().value);
   return bl;
 }
 async function tsBlobFetch(url, sig, prog, type){
@@ -7247,10 +7354,10 @@ async function fcBundle(){
 }
 
 /* ---------- Side by Side: two halves, each showing the rubric, a source clip, the golden edit or the generated video ---------- */
-const SBS_ITEMS = [["src", "Source Clips"], ["gold", "Golden Edit"], ["gen", "Generated Video"], ["rubric", "Rubric"], ["good", "Went Well"], ["bad", "Went Wrong"], ["flags", "Flags"]];
-const SBS_NAME = { rubric: "The rubric", src: "The source clip", gold: "The golden edit", gen: "The generated video", good: "Went Well", bad: "Went Wrong", flags: "Flags" };
+const SBS_ITEMS = [["src", "Source Clips"], ["gold", "Golden Edit"], ["gen", "Generated Video"], ["prompt", "Prompt"], ["rubric", "Rubric"], ["good", "Went Well"], ["bad", "Went Wrong"], ["flags", "Flags"]];
+const SBS_NAME = { prompt: "The prompt", rubric: "The rubric", src: "The source clip", gold: "The golden edit", gen: "The generated video", good: "Went Well", bad: "Went Wrong", flags: "Flags" };
 /* Double View: the left half shows the videos, the right half the rubric and notes */
-const SBS_SIDE = [["src", "gold", "gen"], ["rubric", "good", "bad", "flags"]];
+const SBS_SIDE = [["src", "gold", "gen"], ["prompt", "rubric", "good", "bad", "flags"]];
 const sbsSide = sel => SBS_SIDE[0].includes(sel) ? 0 : 1;
 const SBS_EMPTY = { src: "No source clips for this task yet. Use Load videos from MEGA, or Upload Source Clips.",
   gold: "No golden edit for this task yet. Use Load videos from MEGA, or Upload Golden Edit.",
@@ -7273,8 +7380,8 @@ try { const j = JSON.parse(localStorage.getItem(SBS_STORE) || "null");
     halves = [{ sel: l ? l.sel : "gen", mode: l && l.sel === "src" && l.mode === "clips" ? "clips" : "main", at: 1 }, { sel: r ? r.sel : "rubric", mode: "main", at: 2 }]; } } catch (_) {}
 /* Triple View: three columns with fixed contents (golden edit / generated video, source clips, rubric / Went Wrong / Flags).
    It shares all of Double View's code: `halves` points at whichever layout is on screen. */
-const TRI_GROUPS = { media: ["gold", "gen"], src: ["src"], notes: ["rubric", "good", "bad", "flags"] };
-const TRI_LABEL = { media: "Golden edit and generated video", src: "Source clips", notes: "Rubric, Went Well, Went Wrong and Flags" };
+const TRI_GROUPS = { media: ["gold", "gen"], src: ["src"], notes: ["prompt", "rubric", "good", "bad", "flags"] };
+const TRI_LABEL = { media: "Golden edit and generated video", src: "Source clips", notes: "Prompt, Rubric, Went Well, Went Wrong and Flags" };
 const TRI_STORE = "rr-tri-layout";
 const sbsHalves = halves;
 let triCols = ["media", "src", "notes"];      /* the swap button trades the first two */
@@ -7326,8 +7433,10 @@ function moveTo(el, parent, before){ if (el && el.parentNode !== parent) parent.
 /* the Went Wrong notepad (with its Copy button) lives on its own tab unless a Side by Side half shows it */
 function badHome(){ moveTo($("badStage"), $("badHome")); }
 function goodHome(){ moveTo($("goodStage"), $("goodHome")); }
+/* the prompt box lives on the Prompt tab unless a Double / Triple View half shows it */
+function promptHome(){ const pc = $("slotPrompt").parentNode; moveTo($("pStage"), pc, $("slotPrompt")); moveTo($("sbsPromptCol"), $("sbsPromptHome")); }
 function sendHome(v){
-  badHome(); goodHome();
+  badHome(); goodHome(); promptHome();
   v.clips.forEach(c => moveTo(c.host, curTab === "clips" ? $("csStage") : $("clipStage")));
   ["gold", "gen"].forEach(k => { if (v[k]) moveTo(v[k].host, k === "gold" && curTab === "test" ? $("testGoldStage") : k === "gold" && curTab === "files" ? $("fcGoldStage") : $(STAGE[k])); });   /* the Testing tab has its own spot for the golden edit */
   $("testGoldEmpty").hidden = !!v.gold; $("fcGoldEmpty").hidden = !!v.gold;
@@ -7407,7 +7516,7 @@ function sbsRender(pos){
   const v = V();
   /* what each half shows */
   const want = new Map();     /* element -> half */
-  let rubricHalf = -1, badHalf = -1, flagsHalf = -1, goodHalf = -1;
+  let rubricHalf = -1, badHalf = -1, flagsHalf = -1, goodHalf = -1, promptHalf = -1;
   HS().forEach(h => {
     const s = halves[h].sel, body = sbsBody(h), noteEl = body.querySelector(".sbsnote");
     const bar = sbsBarEl(h);
@@ -7423,10 +7532,11 @@ function sbsRender(pos){
     let msg = "";
     if (sbsOwner(s) !== h) msg = SBS_NAME[s] + " is showing on the " + (h ? "left" : "right") + ".";
     else if (s === "rubric") rubricHalf = h;
+    else if (s === "prompt") promptHalf = h;
     else if (s === "bad") badHalf = h;
     else if (s === "good") goodHalf = h;
     else if (s === "flags") flagsHalf = h;
-    const media = s !== "rubric" && s !== "bad" && s !== "flags" && s !== "good";
+    const media = s !== "rubric" && s !== "prompt" && s !== "bad" && s !== "flags" && s !== "good";
     let html = null;
     if (sbsOwner(s) === h && media && !hostOf(v, s) && sheet) html = sbsEmptyHTML(s);
     else if (sbsOwner(s) === h && media){ const el = hostOf(v, s); if (el) want.set(el, h); else msg = !sheet ? (sbsOwner("rubric") < 0 && h === 0 ? $("empty").textContent : "") : SBS_EMPTY[s]; }   /* before a CSV: the welcome text shows once */
@@ -7436,15 +7546,23 @@ function sbsRender(pos){
   v.clips.forEach(c => { if (!want.has(c.host)) moveTo(c.host, $("clipStage")); });
   ["gold", "gen"].forEach(k => { if (v[k] && !want.has(v[k].host)) moveTo(v[k].host, $(STAGE[k])); });
   want.forEach((h, el) => { moveTo(el, sbsBody(h), sbsBody(h).querySelector(".sbsnote")); el.hidden = false; });
-  if (rubricHalf >= 0) moveTo(rubricBox, sbsBody(rubricHalf), sbsBody(rubricHalf).querySelector(".sbsnote"));
-  else moveTo(rubricBox, $("rubricPark"));
+  /* the Prompt half: the Prompt tab's own layout, the prompt box (word count, text size, Test Against Rubric) with the
+     rubric under it (unless another half already shows the rubric) */
+  HS().forEach(h => sbsBody(h).classList.toggle("prm", h === promptHalf));
+  if (promptHalf >= 0){ const col = $("sbsPromptCol"), body = sbsBody(promptHalf);
+    moveTo(col, body, body.querySelector(".sbsnote")); moveTo($("pStage"), col, $("sbsPromptSlot"));
+    if (rubricHalf < 0){ rubricHalf = promptHalf; moveTo(rubricBox, $("sbsPromptSlot")); }
+    $("sbsPromptSlot").hidden = rubricHalf !== promptHalf; }
+  else promptHome();
+  if (rubricHalf >= 0 && rubricHalf !== promptHalf) moveTo(rubricBox, sbsBody(rubricHalf), sbsBody(rubricHalf).querySelector(".sbsnote"));
+  else if (rubricHalf < 0) moveTo(rubricBox, $("rubricPark"));
   if (badHalf >= 0) moveTo($("badStage"), sbsBody(badHalf), sbsBody(badHalf).querySelector(".sbsnote"));
   else badHome();
   if (goodHalf >= 0) moveTo($("goodStage"), sbsBody(goodHalf), sbsBody(goodHalf).querySelector(".sbsnote"));
   else goodHome();
   if (flagsHalf >= 0){ moveTo($("flagsStage"), sbsBody(flagsHalf), sbsBody(flagsHalf).querySelector(".sbsnote")); renderFlags(); }
   else moveTo($("flagsStage"), $("flagsHome"));
-  slots[viewKey] = rubricHalf >= 0 ? sbsBody(rubricHalf) : $("rubricPark");
+  slots[viewKey] = rubricHalf >= 0 && rubricHalf === promptHalf ? $("sbsPromptSlot") : rubricHalf >= 0 ? sbsBody(rubricHalf) : $("rubricPark");
   autoVidH();
   szApply();
   fitPanes();
