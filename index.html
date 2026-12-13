@@ -1246,8 +1246,8 @@ function moreChips(r, n){
     if (!g.length){ const f = goldFrameTimes(r); if (f.length){ g = f; tip = "Show this in the golden edit (found by matching its frames to the source clip)"; } }
     g.forEach(([a, b]) => { h += '<button class="chip ych" data-gold="' + a + '" data-end="' + b + '" title="' + tip + '">' + rng(a, b) + "</button>"; });
     if (!g.length){
-      if (shots && goldFrameDone(r)) h += '<button class="chip ych nf" data-goldnf="' + n + '" title="None of these timestamps are in the golden edit. Click to see what the golden edit uses from these clips.">Not found</button>';
-      else h += '<button class="chip ych" data-goldfind="' + n + '" title="Find this in the golden edit (reads the task\u2019s EDL and XML; once the videos are loaded, the app also matches the golden edit\u2019s frames on its own)">Find</button>'; }
+      if (shots) h += '<button class="chip ych nf" data-goldnf="' + n + '" title="None of these timestamps are in the golden edit. Click to see what the golden edit uses from these clips.">Not found</button>';
+      else h += '<button class="chip ych" data-goldfind="' + n + '" title="Find this in the golden edit (reads the task\u2019s EDL and XML)">Find</button>'; }
   }
   return h;
 }
@@ -1258,7 +1258,7 @@ function goldWhy(n){
   const parts = names.map(nm => { const k = normName(nm), used = shots.filter(e => e.names.some(x => normName(stem(x)) === k));
     return used.length ? nm + " is used at " + used.slice(0, 4).map(e => fmtC(e.s0) + "\u2013" + fmtC(e.s1)).join(", ") + (used.length > 4 ? " and " + (used.length - 4) + " more" : "") : nm + " isn't used"; });
   const clips = [...new Set(shots.map(e => stem(e.names[0] || "")).filter(Boolean))];
-  flash("None of row " + (r.id || n + 1) + "'s timestamps were found in the golden edit (not in its " + (cur._gfrom || "EDL/XML") + ", and not in its frames either). In the " + (cur._gfrom || "edit list") + ": " + parts.join("; ") + "."
+  flash("None of row " + (r.id || n + 1) + "'s timestamps were found in the golden edit's " + (cur._gfrom || "EDL/XML") + ". In the " + (cur._gfrom || "edit list") + ": " + parts.join("; ") + "."
     + (parts.every(x => / isn't used$/.test(x)) && clips.length ? " Clips it does use: " + clips.slice(0, 8).join(", ") + (clips.length > 8 ? "\u2026" : "") + "." : ""));
 }
 function refreshChips(){ if (!cur) return; rowEls().forEach((tr, n) => { const c = tr.querySelector(".chips"), r = cur.rows[n]; if (c && r) c.innerHTML = chipsHTML(r, n); }); }
@@ -1282,7 +1282,7 @@ async function goldLoad(t, quiet){
     const hits = sh => !sh || !sh.length ? -1 : t.rows.filter(r => r.kind !== "E").reduce((k, r) => k + (r.ts || "").split(";").map(x => x.trim()).filter(Boolean)
       .filter(x => goldTimes({ kind: "I", ts: x }, sh).length).length, 0);
     const hE = hits(fromE), hX = hits(fromX), shots = hX >= 0 && hX >= hE ? fromX : fromE;
-    if (!shots || !shots.length){ if (!quiet) flash("This task has no EDL or XML to find it with (or it couldn\u2019t be read). Once the golden edit and source clips are loaded, the app finds it from the frames instead."); return null; }
+    if (!shots || !shots.length){ if (!quiet) flash("This task has no EDL or XML to find it with (or it couldn\u2019t be read). Running the EDL/XML Checker finds it from the frames instead."); return null; }
     t._gshots = shots; t._gfrom = shots === fromX ? "XML" : "EDL"; if (!quiet) note("");
     return shots;
   } catch (e) { if (!quiet) flash("Couldn\u2019t read the EDL or XML: " + (e.message || e)); return null; }
@@ -1295,7 +1295,7 @@ async function goldFind(n){
   if (cur !== t) return;
   refreshChips();
   const r = t.rows[n], got = r ? goldTimes(r, t._gshots) : [];
-  if (!got.length){ flash("This criterion's source moment isn't in the golden edit's EDL or XML. Once the golden edit and source clips are loaded, the app also looks for it in the golden edit's frames."); return; }
+  if (!got.length){ flash("This criterion's source moment isn't in the golden edit's EDL or XML. Running the EDL/XML Checker finds it from the frames instead."); return; }
   viewGold(got[0][0], -1, got[0][1]);
 }
 function viewGold(sec, avoid = -1, end = null){
@@ -8053,7 +8053,7 @@ function gmMatchFull(G, S, a, b){
   /* the longest run of fitting frames (gaps under 0.3 s of source time) */
   let run = null, curR = null;
   K.forEach((k, i) => { if (best.per[i] < thr){ if (curR && S.times[k] - S.times[curR.last] <= 0.3) curR.last = k, curR.n++; else curR = { first: k, last: k, n: 1 }; if (!run || curR.n > run.n) run = { ...curR }; } });
-  if (window.RR_GMDBG) window.RR_GMDBG.push({ a, b, K: K.length, hits: best.hits, e: +best.e.toFixed(3), thr: +thr.toFixed(3), base: +base[base.length >> 1].toFixed(3), r: +best.r.toFixed(2), run: run && run.n, rival: rival && { hits: rival.hits, e: +rival.e.toFixed(3) } });
+  if (typeof window !== "undefined" && window.RR_GMDBG) window.RR_GMDBG.push({ a, b, K: K.length, hits: best.hits, e: +best.e.toFixed(3), thr: +thr.toFixed(3), base: +base[base.length >> 1].toFixed(3), r: +best.r.toFixed(2), run: run && run.n, rival: rival && { hits: rival.hits, e: +rival.e.toFixed(3) } });
   if (!run || run.n < 3) return null;
   /* the fitting frames must be close, not just under the line; when only part of the stretch fits, closer still (people
      talking to the camera in the same room look alike across takes) */
@@ -8078,46 +8078,71 @@ function gmZoomFP(r, z, aspect, px = 0.5, py = 0.5){
   const nf = tsNormFP(out, N0, count); return { nf, co: tsCoarse(nf, w0, h0, count), times: r.times, count, N: N0, w: w0, h: h0 };
 }
 const gmBusyOther = () => rrHeavy.busy();
-const gmPause = async sig => { while (gmBusyOther()){ await new Promise(r => setTimeout(r, 1500)); tsCheck(sig); } };
+const gmPlaying = () => [...document.querySelectorAll("video")].some(v => !v.paused && !v.ended);
+const gmPause = async sig => { while (gmBusyOther() || gmPlaying()){ await new Promise(r => setTimeout(r, 1500)); tsCheck(sig); } };
+/* the matching math runs in its own worker, so the page stays responsive while it works */
+let gmMatchURL = null;
+function gmMatcher(){
+  gmMatchURL = gmMatchURL || URL.createObjectURL(new Blob([[
+    "const TS_FP_W = " + TS_FP_W + ", GM_FPS = " + GM_FPS + ", GM_VARIANTS = " + JSON.stringify(GM_VARIANTS) + ";",
+    "const tsFH = new Uint32Array(64);", tsFine.toString(), "const tsNear = " + tsNear.toString() + ";", tsNormFP.toString(), tsCoarse.toString(),
+    gmZoomFP.toString(), gmMatchFull.toString(),
+    `let G = null;
+self.onmessage = e => { const d = e.data;
+  try {
+    if (d.G){ const r = d.G, count = r.times.length, N = r.w * r.h, nf = tsNormFP(r.fp, N, count); G = { nf, co: tsCoarse(nf, r.w, r.h, count), times: r.times, count, N, w: r.w, h: r.h }; self.postMessage({ id: d.id, ok: true }); return; }
+    const raw = d.raw, Ss = GM_VARIANTS.map(([z, px, py]) => gmZoomFP(raw, z, d.aspect, px, py)), M = G.co.M, out = {};
+    d.specs.forEach(w => {
+      /* a quick look first: which framings come closest to anything in the video; the full match runs on the unzoomed one and the three closest */
+      const quick = Ss.map((S, vi) => { const K = []; for (let k = 0; k < S.count; k++) if (S.times[k] >= w.a && S.times[k] <= w.b) K.push(k);
+        if (!K.length) return [Infinity, vi]; let tot = 0;
+        [0.2, 0.5, 0.8].map(f => K[Math.round(f * (K.length - 1))]).forEach(k => { let mn = Infinity; for (let j = 0; j < G.count; j++){ let s = 0; const go = j * M, so = k * S.co.M; for (let i = 0; i < M; i++) s += Math.abs(G.co.v[go + i] - S.co.v[so + i]); if (s < mn) mn = s; } tot += mn; });
+        return [tot, vi]; }).sort((x, y) => x[0] - y[0]);
+      let best = null; new Set([0, ...quick.slice(0, 3).map(q => q[1])]).forEach(vi => { const x = gmMatchFull(G, Ss[vi], w.a, w.b); if (x && (!best || x.w > best.w)) best = x; });
+      out[w.key] = best ? best.iv : 0; });
+    self.postMessage({ id: d.id, out });
+  } catch (err) { self.postMessage({ id: d.id, error: String(err && err.message || err) }); } };`].join("\n")], { type: "text/javascript" }));
+  const w = new Worker(gmMatchURL), pend = new Map(); let id = 0;
+  w.onmessage = e => { const p = pend.get(e.data.id); if (!p) return; pend.delete(e.data.id); if (e.data.error) p.rej(new Error(e.data.error)); else p.res(e.data); };
+  return { ask: (msg, transfer) => new Promise((res, rej) => { const k = ++id; pend.set(k, { res, rej }); w.postMessage({ ...msg, id: k }, transfer || []); }), end: () => w.terminate() };
+}
 async function gmRun(t, sigK){
   const ctl = new AbortController(), sig = ctl.signal, job = { t, ctl }; gmJob = job;
   gmTried.set(t, sigK);
+  let mw = null;
   try {
-    if (t.vids.gold && !goldShots(t)) await goldLoad(t, true);           /* the EDL / XML first: only what they miss is matched by frames */
+    if (t.vids.gold && !goldShots(t)) await goldLoad(t, true);           /* the golden edit's EDL / XML, read quietly so its buttons show without a click */
     tsCheck(sig);
-    /* what's left to match in each video */
+    /* the generated video only: reading a whole golden edit by frames was too heavy to run on its own */
     const targets = [];
-    for (const kind of ["gen", "gold"]){
+    for (const kind of ["gen"]){
       const v = t.vids[kind]; if (!v) continue;
-      if (kind === "gold" && t.fcRes) continue;                          /* the checker's shots cover the golden edit */
-      const prop = kind === "gen" ? "genMatch" : "goldMatch", key = "gm:" + rrVid(v);
+      const prop = "genMatch", key = "gm:" + rrVid(v);
       const saved = (await rrMeasGet(key)) || {}; t[prop] = Object.assign(t[prop] && t[prop].vid === rrVid(v) ? t[prop] : {}, saved, { vid: rrVid(v) });
       const todo = gmWanted(t, kind).filter(w => !(w.key in t[prop]));
       if (todo.length) targets.push({ kind, v, prop, key, todo });
     }
     if (t === cur) refreshChips();
     if (!targets.length) return;
-    /* each video: its shape, then a small grey image every 0.1 s */
-    for (const T of targets){
-      await gmPause(sig);
-      T.src = await gmSrc(T.v, sig); const gi = await gmWorker(T.src, sig, { infoOnly: true });
-      if (!gi.decoded) throw new Error(gi.reason || "the " + (T.kind === "gen" ? "generated video" : "golden edit") + " can't be decoded in this browser");
-      const rot = (gi.info.rotation || 0) % 180 !== 0; T.aspect = rot ? gi.info.height / gi.info.width : gi.info.width / gi.info.height;
-      T.fpo = { w: TS_FP_W, h: Math.max(16, Math.round(TS_FP_W / T.aspect)), fps: GM_FPS, aspect: T.aspect };
-      await gmPause(sig);
-      T.G = gmFP(await gmWorker(T.src, sig, { full: true, fp: T.fpo }), T.aspect);
-    }
-    /* each clip: its keyframe index once, then only the stretches the timestamps need (read once, matched in each video) */
-    const byClip = new Map(); targets.forEach(T => T.todo.forEach(w => { if (!byClip.has(w.c)) byClip.set(w.c, []); const l = byClip.get(w.c); if (!l.some(x => x.key === w.key)) l.push(w); }));
-    let lastPaint = 0; const paint = force => { const now = Date.now(); if (t === cur && (force || now - lastPaint > 600)){ lastPaint = now; refreshChips(); } };
-    const save = () => targets.forEach(T => rrMeasPut(T.key, Object.fromEntries(Object.entries(t[T.prop]).filter(([k]) => k !== "vid"))));
-    const setAll = (ws, val) => ws.forEach(w => targets.forEach(T => { if (T.todo.some(x => x.key === w.key)) t[T.prop][w.key] = val; }));
+    const T = targets[0];
+    await gmPause(sig);
+    T.src = await gmSrc(T.v, sig); const gi = await gmWorker(T.src, sig, { infoOnly: true });
+    if (!gi.decoded) throw new Error(gi.reason || "the generated video can't be decoded in this browser");
+    const rot = (gi.info.rotation || 0) % 180 !== 0; T.aspect = rot ? gi.info.height / gi.info.width : gi.info.width / gi.info.height;
+    T.fpo = { w: TS_FP_W, h: Math.max(16, Math.round(TS_FP_W / T.aspect)), fps: GM_FPS, aspect: T.aspect };
+    await gmPause(sig);
+    const gr = await gmWorker(T.src, sig, { full: true, fp: T.fpo });
+    if (!gr.decoded || !gr.fp || !gr.times || !gr.times.length) throw new Error(gr.reason || "the generated video couldn't be read");
+    mw = gmMatcher(); await mw.ask({ G: { fp: gr.fp, times: gr.times, w: gr.w, h: gr.h } }, [gr.fp.buffer]);
+    const byClip = new Map(); T.todo.forEach(w => { if (!byClip.has(w.c)) byClip.set(w.c, []); byClip.get(w.c).push(w); });
+    let lastPaint = 0; const paint = force => { const now = Date.now(); if (t === cur && (force || now - lastPaint > 1500)){ lastPaint = now; refreshChips(); } };
+    const save = () => rrMeasPut(T.key, Object.fromEntries(Object.entries(t[T.prop]).filter(([k]) => k !== "vid")));
     for (const [c, list] of byClip){
       tsCheck(sig); await gmPause(sig);
       let cs, ci;
       try { cs = await gmSrc(c, sig); ci = await gmWorker(cs, sig, { infoOnly: true }); }
-      catch (e) { if (e.name === "AbortError") throw e; setAll(list, 0); continue; }
-      if (!ci.decoded){ setAll(list, 0); continue; }
+      catch (e) { if (e.name === "AbortError") throw e; list.forEach(w => { t[T.prop][w.key] = 0; }); continue; }
+      if (!ci.decoded){ list.forEach(w => { t[T.prop][w.key] = 0; }); continue; }
       const kt = ci.keyT, ks = ci.keySamples, n = ci.n;
       /* stretches that overlap or nearly touch are read together */
       const spans = list.map(w => [Math.max(0, w.a - GM_MARGIN), w.b + GM_MARGIN, [w]]).sort((x, y) => x[0] - y[0]), merged = [];
@@ -8127,33 +8152,18 @@ async function gmRun(t, sigK){
         let i0 = 0; for (let k = 0; k < kt.length; k++) if (kt[k] <= a) i0 = k; else break;
         const i1 = kt.findIndex(x => x >= b);
         const seg = { from: ks[i0] || 0, to: i1 < 0 ? n : Math.min(n, ks[i1] + 1), judgeFrom: -1, judgeTo: Infinity };
-        const byAspect = new Map();                                       /* the stretch, cropped to each video's shape */
-        for (const T of targets){
-          const mine = ws.filter(w => T.todo.some(x => x.key === w.key)); if (!mine.length) continue;
-          const ak = T.aspect.toFixed(3);
-          if (!byAspect.has(ak)){ let raw = null;
-            try { const r = await gmWorker(cs, sig, { full: true, seg, fp: { ...T.fpo, w: TS_FP_W * 2, h: Math.round(TS_FP_W * 2 / T.aspect) } }); if (r.decoded && r.fp && r.times && r.times.length) raw = r; }
-            catch (e) { if (e.name === "AbortError") throw e; }
-            byAspect.set(ak, raw ? GM_VARIANTS.map(([z, px, py]) => gmZoomFP(raw, z, T.aspect, px, py)) : null); }
-          const Ss = byAspect.get(ak);
-          mine.forEach(w => { let best = null;
-            if (Ss){
-              /* a quick look first: which framings come closest to anything in the video (coarse compare of a few source frames);
-                 the full match runs on the unzoomed one and the three closest */
-              const G = T.G, M = G.co.M, quick = Ss.map((S, vi) => { const K = []; for (let k = 0; k < S.count; k++) if (S.times[k] >= w.a && S.times[k] <= w.b) K.push(k);
-                if (!K.length) return [Infinity, vi]; let tot = 0;
-                [0.2, 0.5, 0.8].map(f => K[Math.round(f * (K.length - 1))]).forEach(k => { let mn = Infinity; for (let j = 0; j < G.count; j++){ let d = 0; const go = j * M, so = k * S.co.M; for (let i = 0; i < M; i++) d += Math.abs(G.co.v[go + i] - S.co.v[so + i]); if (d < mn) mn = d; } tot += mn; });
-                return [tot, vi]; }).sort((x, y) => x[0] - y[0]);
-              const pick = new Set([0, ...quick.slice(0, 3).map(q => q[1])]);
-              pick.forEach(vi => { const x = gmMatchFull(G, Ss[vi], w.a, w.b); if (x && (!best || x.w > best.w)) best = x; }); }
-            t[T.prop][w.key] = best ? best.iv : 0; });
-        }
+        let res = null;
+        try { const r = await gmWorker(cs, sig, { full: true, seg, fp: { ...T.fpo, w: TS_FP_W * 2, h: Math.round(TS_FP_W * 2 / T.aspect) } });
+          if (r.decoded && r.fp && r.times && r.times.length){ tsCheck(sig);
+            res = (await mw.ask({ raw: { fp: r.fp, times: r.times, w: r.w, h: r.h }, aspect: T.aspect, specs: ws.map(w => ({ key: w.key, a: w.a, b: w.b })) }, [r.fp.buffer])).out; } }
+        catch (e) { if (e.name === "AbortError") throw e; }
+        ws.forEach(w => { t[T.prop][w.key] = res && res[w.key] ? res[w.key] : 0; });
         paint(); save();
       }
     }
     paint(true);
   } catch (e) { if (e.name !== "AbortError") console.warn("Frame matching stopped:", e); }
-  finally { if (gmJob === job) gmJob = null; }
+  finally { if (mw) mw.end(); if (gmJob === job) gmJob = null; }
 }
 /* started on its own: when the current task has its source clips and a generated video or golden edit loaded, and
    something is left to match */
@@ -8161,8 +8171,8 @@ setInterval(() => {
   if (!cur || cur.manual) return;
   if (gmJob && gmJob.t !== cur){ gmJob.ctl.abort(); gmJob = null; }    /* switched tasks: stop (finished stretches are saved) */
   if (gmJob || gmBusyOther()) return;
-  const v = cur.vids; if (!v || !v.clips.length || !(v.gen || v.gold)) return;
-  const sigK = ["gen", "gold"].map(k => v[k] ? k + ":" + rrVid(v[k]) + "|" + gmWanted(cur, k).map(w => w.key).join(",") : "").join("||") + (cur.fcRes ? "|fc" : "") + (cur._gshots ? "|g" : "");
+  const v = cur.vids; if (!v || !v.clips.length || !v.gen) return;
+  const sigK = "gen:" + rrVid(v.gen) + "|" + gmWanted(cur, "gen").map(w => w.key).join(",");
   if (gmTried.get(cur) === sigK) return;
   gmRun(cur, sigK);
 }, 2500);
