@@ -31,7 +31,7 @@ Decide for each line:
 - issue: the described action or line is not in this range at all (it happens clearly outside it, or not at all), or what's shown/said clearly contradicts the description or the reason (e.g. the reason says no bottle is visible but the frames show one; the reason says she stops after a word but the transcript shows her finishing).
 - unsure: the material can't settle it (a fine judgement like whether a pause is long enough, missing frames or transcript, a detail too small to see).
 
-Be lenient about times: a range that starts or ends a little early or late, or cuts a word or two, is fine. Only call the times wrong when the action is not inside the range at all. Transcripts are machine-made: small word differences are not a problem; judge the meaning.
+Be lenient about times: a range that starts or ends a little early or late, or cuts a word or two, is fine. Only call the times wrong when the action is not inside the range at all. Transcripts are machine-made: small word differences are not a problem; judge the meaning. The transcript only covers about a second either side of the range, so whatever it contains was said in or right around the range; its times are approximate (a few tenths of a second).
 
 For issue and unsure give a short, concrete note the reviewer can act on (what you saw or heard, and where, e.g. "The line is said at 0:31-0:33, after this range" or "The bottle is visible in all six frames"). For ok, note can be empty. Return one result per line with its k.`;
 
