@@ -354,6 +354,13 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .sbs .sbsbar .bfsb{height:100%}
 .sbs .sbsbar .sbstip{display:inline-flex;align-items:center}
 .sbs .sbsbar > .bfsgrp,.sbs .sbsbar > .sbstip{align-self:flex-start}
+.rowacts{display:inline-flex;gap:10px;align-items:center}
+.rowacts.inbar{margin-left:auto;gap:8px}                                     /* R2 Review: at the right end of the rubric column's button row */
+.rowacts.inbar .btn{height:100%;min-height:0;padding:0 12px;font-size:14px;box-sizing:border-box}
+.sbs.tri .sbsbar.tight,.sbs .sbsbar.tight{gap:6px}
+.sbs.tri .sbsbar.tight .subbtn,.sbs .sbsbar.tight .subbtn{padding:6px 8px;font-size:13px}
+.sbsbar.tight .rowacts.inbar{gap:6px}
+.sbsbar.tight .rowacts.inbar .btn{padding:0 8px;font-size:13px}
 .sbsbar.clipbar > .sub:first-child{position:sticky;left:0;z-index:1;background:var(--bg);box-shadow:6px 0 6px -2px var(--bg)}   /* "Source Clips" stays put while the clips scroll */
 /* Triple View: golden edit / generated video | source clips | rubric, Went Wrong, Flags (the first two can swap) */
 .sbs.tri{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);gap:16px;position:relative}
@@ -614,12 +621,12 @@ td.id{width:64px}
 <header>
   <nav class="tabs" role="tablist" aria-label="Sections">
     <div class="tabgrp review" role="presentation">
-      <button class="tab on" role="tab" aria-selected="true" data-tab="rubric">Rubric</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="prompt">Prompt</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="multi">Multi-Take Moments</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="prompt" hidden>Prompt</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="verdicts" hidden>Verdicts</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="sbs">Double View</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="tri">Triple View</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="sbs" hidden>Double View</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="tri">R2 Review</button>
+      <button class="tab on" role="tab" aria-selected="true" data-tab="rubric">Rubric</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="multi">Multi-Take Moments</button>
     </div>
     <div class="tabgrp testing" role="presentation">
       <button class="tab" role="tab" aria-selected="false" data-tab="test">Prompt Builder</button>
@@ -634,7 +641,6 @@ td.id{width:64px}
     <label class="btn o-green" tabindex="0">Upload Source Clips<input id="upSrc" type="file" accept="video/*,.mov" multiple hidden></label>
     <label class="btn o-green" tabindex="0">Upload Golden Edit<input id="upGold" type="file" accept="video/*,.mov" hidden></label>
     <label class="btn o-green" tabindex="0">Upload Generated<input id="upGen" type="file" accept="video/*,.mov" hidden></label>
-    <button class="btn o-blue" id="dl" disabled title="Copy this task's row, from task_id to what_was_wrong, to paste into the Google Sheet with the row's number clicked. Shift+click copies only from prompt on.">Copy Task Values</button>
     </div>
   </div>
 </header>
@@ -653,9 +659,10 @@ td.id{width:64px}
   <div class="tright">
   <span class="tscore">Score <b class="scoreV">&mdash;</b><span class="scsub subV"></span><span class="sheetsc" id="sheetSc"></span></span>
   <button class="btn o-cyan" id="megaBtn" title="Download this task's videos from the MEGA links in the sheet">Load videos from MEGA</button>
-  <button class="btn o-yellow" id="undo" disabled title="Undo the last rubric change in this task">Undo</button>
-  <button class="btn o-yellow" id="add" disabled>Add Row</button>
+  <button class="btn o-blue" id="dl" disabled title="Copy this task's row, from task_id to what_was_wrong, to paste into the Google Sheet with the row's number clicked. Shift+click copies only from prompt on.">Copy Task Values</button>
+  <span class="rowacts" id="rowActs"><button class="btn o-yellow" id="undo" disabled title="Undo the last rubric change in this task">Undo</button><button class="btn o-yellow" id="add" disabled>Add Row</button></span>
   </div>
+  <div id="rowActsPark" hidden></div>
 </div>
 <div id="megaPanel" class="megap" hidden></div>
 <dialog id="askDlg" class="dlg" aria-labelledby="askTitle">
@@ -1308,8 +1315,8 @@ function viewGold(sec, avoid = -1, end = null){
     flash("This task has no golden edit yet. Load it from MEGA or upload it, then try again."); return;
   }
   note("");
+  if (curTab !== "sbs" && curTab !== "tri") showTab("tri");
   if (curTab === "tri"){ const k = triCol("gold"); if (sbsOwner("gold") !== k) sbsPick(k, "gold"); g.player.seekTo(sec, true, end); return; }
-  if (curTab !== "sbs") showTab("sbs");
   const o = sbsOwner("gold"), r = sbsOwner("rubric");
   const h = avoid >= 0 ? 1 - avoid : o >= 0 ? o : r >= 0 ? 1 - r : 0;
   if (sbsOwner("gold") !== h) sbsPick(h, "gold");
@@ -1989,6 +1996,7 @@ function showTab(t){
   else {
     placeVids(); if (t === "clips") csRenderClips(true);
     slots[t].appendChild(rubricBox);
+    placeRowActs();
     fitPanes();
     document.querySelectorAll("#body textarea").forEach(fit);
     applyPos(pos);
@@ -2344,7 +2352,7 @@ function flagToggle(t, f){
    in the other half stays in view, with the cursor in that flag's reason box */
 function flagOpen(k, fromEl){
   const inRub = !!fromEl.closest("#rubricBox"), inBad = !!fromEl.closest("#badStage"), inGood = !!fromEl.closest("#goodStage");
-  if (!isView(curTab)) showTab("sbs");
+  if (!isView(curTab)) showTab("tri");
   const here = inRub ? sbsOwner("rubric") : inBad ? sbsOwner("bad") : inGood ? sbsOwner("good") : -1;
   const target = curTab === "tri" ? triCol("flags") : here >= 0 ? here : sbsOwner("flags") >= 0 ? sbsOwner("flags") : 1;
   if (sbsOwner("flags") !== target) sbsPick(target, "flags"); else renderFlags();
@@ -2680,9 +2688,8 @@ function viewSpec(spec, avoid = -1){
   /* on the Multi-Take tab the clips are right there on the left: play it in place */
   if (curTab === "multi"){ V().active = c; renderClips(); c.player.seekTo(p.sec, true, p.end); return; }
   /* Triple View: the middle column */
+  if (curTab !== "sbs" && curTab !== "tri") showTab("tri");
   if (curTab === "tri"){ const k = triCol("src"); V().active = c; if (sbsOwner("src") !== k) sbsPick(k, "src", true); renderClips(); c.player.seekTo(p.sec, true, p.end); return; }
-  /* clips open in Side by Side: in the half that isn't showing the rubric (or the one already on Source Clips) */
-  if (curTab !== "sbs") showTab("sbs");
   const r = sbsOwner("rubric"), s0 = sbsOwner("src");
   const h = avoid >= 0 ? 1 - avoid : r >= 0 ? 1 - r : s0 >= 0 ? s0 : 0;
   V().active = c; sbsPick(h, "src", true); renderClips();
@@ -7435,6 +7442,20 @@ function badHome(){ moveTo($("badStage"), $("badHome")); }
 function goodHome(){ moveTo($("goodStage"), $("goodHome")); }
 /* the prompt box lives on the Prompt tab unless a Double / Triple View half shows it */
 function promptHome(){ const pc = $("slotPrompt").parentNode; moveTo($("pStage"), pc, $("slotPrompt")); moveTo($("sbsPromptCol"), $("sbsPromptHome")); }
+/* Undo and Add Row: on the Rubric tab beside Copy Task Values; in R2 Review at the right end of the button row of the
+   column showing the rubric (Rubric, or Prompt with the rubric under it); anywhere else they're put away */
+function placeRowActs(){
+  const el = $("rowActs"); if (!el) return;
+  if (curTab === "rubric"){ moveTo(el, $("dl").parentNode, $("dl").nextSibling); el.classList.remove("inbar"); return; }
+  if (isView(curTab)){ const h = HS().find(h => (halves[h].sel === "rubric" || halves[h].sel === "prompt") && sbsOwner(halves[h].sel) === h && sbsBody(h).contains(rubricBox));
+    if (h != null){ const bar = sbsBarEl(h); moveTo(el, bar); el.classList.add("inbar");
+      /* a narrow column: tighter buttons and "+ Row", so everything still fits on the line */
+      bar.classList.remove("tight"); $("add").textContent = "Add Row";
+      requestAnimationFrame(() => { if (bar.scrollWidth > bar.clientWidth + 1){ bar.classList.add("tight"); $("add").textContent = "+ Row"; } });
+      return; } }
+  $("add").textContent = "Add Row"; document.querySelectorAll(".sbsbar.tight").forEach(b => b.classList.remove("tight"));
+  moveTo(el, $("rowActsPark"));
+}
 function sendHome(v){
   badHome(); goodHome(); promptHome();
   v.clips.forEach(c => moveTo(c.host, curTab === "clips" ? $("csStage") : $("clipStage")));
@@ -7517,6 +7538,7 @@ function sbsRender(pos){
   /* what each half shows */
   const want = new Map();     /* element -> half */
   let rubricHalf = -1, badHalf = -1, flagsHalf = -1, goodHalf = -1, promptHalf = -1;
+  moveTo($("rowActs"), $("rowActsPark"));                /* out of the button rows before they're rebuilt (placeRowActs puts it back) */
   HS().forEach(h => {
     const s = halves[h].sel, body = sbsBody(h), noteEl = body.querySelector(".sbsnote");
     const bar = sbsBarEl(h);
@@ -7562,6 +7584,7 @@ function sbsRender(pos){
   else goodHome();
   if (flagsHalf >= 0){ moveTo($("flagsStage"), sbsBody(flagsHalf), sbsBody(flagsHalf).querySelector(".sbsnote")); renderFlags(); }
   else moveTo($("flagsStage"), $("flagsHome"));
+  placeRowActs();
   slots[viewKey] = rubricHalf >= 0 && rubricHalf === promptHalf ? $("sbsPromptSlot") : rubricHalf >= 0 ? sbsBody(rubricHalf) : $("rubricPark");
   autoVidH();
   szApply();
@@ -7696,7 +7719,7 @@ $("restoreDlg").addEventListener("cancel", e => e.preventDefault());   /* Esc do
 pruneSaves();
 (async () => { try { const db = await kvOpen(); const tx = db.transaction("kv", "readwrite"), st = tx.objectStore("kv"), cut = Date.now() - MEGA_CACHE_DAYS * 864e5;
   st.openCursor().onsuccess = e => { const c = e.target.result; if (!c) return; if (!c.value || !(c.value.at > (String(c.key).startsWith("meas:") ? Date.now() - 3 * 864e5 : cut)) || (String(c.key).startsWith("meas:") && !String(c.key).startsWith("meas:" + RR_MV + ":"))) c.delete(); c.continue(); }; tx.oncomplete = () => db.close(); } catch (_) {} })();   /* drop saved MEGA listings not used for 2 weeks */
-{ let t0 = "sbs"; try { const t = localStorage.getItem("rr-tab"); if (t && panes[t] && document.querySelector('.tab[data-tab="' + t + '"]:not([hidden])')) t0 = t; } catch (_) {} showTab(t0); }   /* the tab you were on; the very first visit opens on Side by Side */
+{ let t0 = "tri"; try { const t = localStorage.getItem("rr-tab"); if (t && panes[t] && document.querySelector('.tab[data-tab="' + t + '"]:not([hidden])')) t0 = t; } catch (_) {} showTab(t0); }   /* the tab you were on; the very first visit opens on R2 Review */
 
 /* ---------- live highlights: while a source clip plays, rubric rows whose timestamps cover that moment light up;
    while the generated video plays, matching "out" moments in Went Well / Went Wrong light up ---------- */
@@ -7765,7 +7788,7 @@ function fitPanes(){
     if (el.matches(".notes")) el.style.height = h + "px"; else el.style.maxHeight = h + "px";
   });
 }
-window.addEventListener("resize", () => { clearTimeout(fitPanes._t); fitPanes._t = setTimeout(() => { autoVidH(); fitPanes(); }, 120); });
+window.addEventListener("resize", () => { clearTimeout(fitPanes._t); fitPanes._t = setTimeout(() => { autoVidH(); fitPanes(); placeRowActs(); }, 120); });
 if (window.ResizeObserver){ const ro = new ResizeObserver(() => { autoVidH(); fitPanes(); }); ro.observe(document.querySelector("header")); ro.observe($("taskbar")); ro.observe($("notesPrompt")); }   /* dragging the prompt box's height refits the rubric under it */
 
 /* ---------- clickable timestamps in Multi-Take Moments, Went Well and Went Wrong ----------
@@ -7823,8 +7846,8 @@ function viewGen(sec, avoid = -1, end = null){
     flash("This task has no generated video yet. Load it from MEGA or upload it, then try again."); return;
   }
   note("");
-  if (curTab === "tri"){ const k = triCol("gen"); if (sbsOwner("gen") !== k) sbsPick(k, "gen"); g.player.seekTo(sec, true, end); return; }   /* Triple View: the golden edit / generated video column */
-  if (curTab !== "sbs") showTab("sbs");
+  if (curTab !== "sbs" && curTab !== "tri") showTab("tri");
+  if (curTab === "tri"){ const k = triCol("gen"); if (sbsOwner("gen") !== k) sbsPick(k, "gen"); g.player.seekTo(sec, true, end); return; }   /* R2 Review: the golden edit / generated video column */
   const o = sbsOwner("gen"), r = sbsOwner("rubric");
   const h = avoid >= 0 ? 1 - avoid : o >= 0 ? o : r >= 0 ? 1 - r : 0;
   if (sbsOwner("gen") !== h) sbsPick(h, "gen");
@@ -7853,9 +7876,9 @@ function viewRow(id, avoid = -1){
   const n = cur.rows.findIndex(r => (r.id || "").trim().toUpperCase() === id.toUpperCase());
   if (n < 0){ flash("This task's rubric has no row " + id + "."); return; }
   note("");
-  if (curTab === "tri"){ const k = triCol("rubric"); if (sbsOwner("rubric") !== k) sbsPick(k, "rubric"); }   /* Triple View: the right column */
-  else if (curTab === "sbs" || !rubricShown()){
-    if (curTab !== "sbs") showTab("sbs");
+  if (curTab !== "sbs" && !rubricShown()) showTab("tri");
+  if (curTab === "tri"){ const k = triCol("rubric"); if (sbsOwner("rubric") !== k && !(sbsOwner("prompt") === k)) sbsPick(k, "rubric"); }   /* R2 Review: the right column */
+  else if (curTab === "sbs"){
     const r = sbsOwner("rubric");
     const h = avoid >= 0 ? 1 - avoid : r >= 0 ? r : sbsOwner("bad") >= 0 ? 1 - sbsOwner("bad") : 1;
     if (sbsOwner("rubric") !== h) sbsPick(h, "rubric");
