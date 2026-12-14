@@ -1968,15 +1968,18 @@ async function mtScan(){
   const sigTxt = hashText(lines.map(l => l.line).join("\n"));
   try {
     const items = [];
+    /* reading frames, sound and running the speech model compete with a playing video for the computer (and the MEGA
+       stream), so the scan waits while any video plays and carries on when it's paused */
+    const hold = async () => { let told = false; while (typeof gmPlaying === "function" && gmPlaying()){ if (!told){ say("Paused while a video plays\u2026 it carries on when you pause it."); told = true; } await new Promise(r => setTimeout(r, 400)); tsCheck(sig); } };
     for (const [k, l] of lines.entries()){
-      tsCheck(sig);
+      tsCheck(sig); await hold();
       say("Reading " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
       const c = t.vids.clips.find(x => normName(stem(x.name)) === normName(l.clip));
       if (!c){ items.push({ ...l, missing: true }); continue; }
       let sheet = null, words = null, why = "";
       try { sheet = await mtSheet(c, l.a, l.b, sig); } catch (e) { if (e.name === "AbortError") throw e; why = "frames: " + (e.message || e); }
-      try { const au = await mtAudio(c, Math.max(0, l.a - 1), l.b + 1, sig);
-        if (au){ say("Listening to " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
+      try { await hold(); const au = await mtAudio(c, Math.max(0, l.a - 1), l.b + 1, sig);
+        if (au){ await hold(); say("Listening to " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
           const raw = await tsAsr(au.pcm, sig, () => {}, true), dur = au.pcm.length / 16000;
           /* times outside the snippet can't be right: kept as text only, so Claude isn't told a line is said elsewhere */
           (raw.chunks || []).forEach((x, q, all) => { if (x.end == null) x.end = q + 1 < all.length && all[q + 1].start != null ? all[q + 1].start : dur;
