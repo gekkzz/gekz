@@ -1976,8 +1976,14 @@ async function mtScan(){
       let sheet = null, words = null, why = "";
       try { sheet = await mtSheet(c, l.a, l.b, sig); } catch (e) { if (e.name === "AbortError") throw e; why = "frames: " + (e.message || e); }
       try { const au = await mtAudio(c, Math.max(0, l.a - 1), l.b + 1, sig);
-        if (au){ say("Listening to " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…"); const tr = tsPhrases(await tsAsr(au.pcm, sig, () => {}));
-          words = (tr.chunks || []).map(x => ({ start: +(au.from + x.start).toFixed(2), end: +(au.from + (x.end != null ? x.end : x.start)).toFixed(2), text: x.text })); } }
+        if (au){ say("Listening to " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
+          const raw = await tsAsr(au.pcm, sig, () => {}, true), dur = au.pcm.length / 16000;
+          /* times outside the snippet can't be right: kept as text only, so Claude isn't told a line is said elsewhere */
+          (raw.chunks || []).forEach((x, q, all) => { if (x.end == null) x.end = q + 1 < all.length && all[q + 1].start != null ? all[q + 1].start : dur;
+            if (!(x.start >= -0.2 && x.start <= dur + 0.2)) x.start = x.end = null; });
+          const ok = (raw.chunks || []).every(x => x.start != null), tr = ok ? tsPhrases(raw) : raw;
+          words = ok ? (tr.chunks || []).map(x => ({ start: +(au.from + x.start).toFixed(2), end: +(au.from + Math.max(x.start, x.end)).toFixed(2), text: x.text }))
+            : [{ start: +au.from.toFixed(2), end: +(au.from + dur).toFixed(2), text: (raw.text || "").trim() + " (word times not available; this is everything said in the range shown)" }]; } }
       catch (e) { if (e.name === "AbortError") throw e; why += (why ? "; " : "") + "sound: " + (e.message || e); }
       items.push({ ...l, sheet, words, why });
     }
@@ -3860,7 +3866,7 @@ env.allowLocalModels = false;
 let asr = null, cls = null;
 const progress = id => p => { if (p.status === "progress" && p.total > 1e6) self.postMessage({ id, load: p.loaded / p.total, file: p.file }); };
 self.onmessage = async e => {
-  const { id, pcm, classify } = e.data;
+  const { id, pcm, classify, short } = e.data;
   try {
     if (classify){
       if (!cls) cls = await pipeline("audio-classification", "${TS_AST_MODEL}", { dtype: "q8", device: "wasm", progress_callback: progress(id) });
@@ -3876,14 +3882,17 @@ self.onmessage = async e => {
       if (!asr) throw lastErr || new Error("no speech model"); }
     self.postMessage({ id, phase: "run" });
     let out, words = true;
-    try { out = await asr(pcm, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: "word" }); }
-    catch (_) { words = false; out = await asr(pcm, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: true }); }
+    /* a short snippet (under 30 s) goes in whole: run through the 30 s chunking, its word times come back shifted by
+       about 30 s with no end time */
+    const ch = short ? {} : { chunk_length_s: 30, stride_length_s: 5 };
+    try { out = await asr(pcm, { ...ch, return_timestamps: "word" }); }
+    catch (_) { words = false; out = await asr(pcm, { ...ch, return_timestamps: true }); }
     self.postMessage({ id, out: { text: out.text || "", words, chunks: (out.chunks || []).map(c => ({ start: c.timestamp[0], end: c.timestamp[1], text: c.text })) } });
   } catch (err) { if (classify) cls = null; else asr = null; self.postMessage({ id, error: String((err && err.message) || err) }); }
 };`;
   tsWorker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
 }
-function tsAsr(pcm, sig, prog){
+function tsAsr(pcm, sig, prog, short){
   if (window.RR_ASR) return window.RR_ASR(pcm);       /* test hook */
   tsEnsureWorker();
   const id = ++tsAsrReq, w = tsWorker;
@@ -3900,7 +3909,7 @@ function tsAsr(pcm, sig, prog){
     w.addEventListener("message", on); w.addEventListener("error", bad);
     if (sig) sig.addEventListener("abort", () => { stop(); w.terminate(); tsWorker = null; no(tsAbortErr()); }, { once: true });
     prog("Loading the speech model…");
-    w.postMessage({ id, pcm });
+    w.postMessage({ id, pcm, short: !!short && pcm.length < 29.5 * 16000 });
   });
 }
 
