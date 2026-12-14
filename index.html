@@ -354,6 +354,16 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .sbs .sbsbar .bfsb{height:100%}
 .sbs .sbsbar .sbstip{display:inline-flex;align-items:center}
 .sbs .sbsbar > .bfsgrp,.sbs .sbsbar > .sbstip{align-self:flex-start}
+.mtres{border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:0 0 10px;max-height:38vh;overflow:auto;font-size:13.5px}
+.mtres[hidden]{display:none}
+.mthead{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+.mthead .mtmsg{color:var(--mut);font-size:12.5px;flex:1}
+.mtrow{display:flex;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);line-height:1.4}
+.mtrow:last-child{border-bottom:0}
+.mtrow .mtic{width:16px;flex-shrink:0;text-align:center;font-weight:700}
+.mtrow.ok .mtic{color:#5d9e67}.mtrow.bad .mtic{color:#e3b341}.mtrow.unsure .mtic{color:var(--mut)}
+.mtrow.ok .mtline{color:var(--mut)}
+.mtnote{display:block;color:#e8d18a;margin-top:2px}
 .rowacts{display:inline-flex;gap:10px;align-items:center}
 .rowacts.inbar{margin-left:auto;gap:8px}                                     /* R2 Review: at the right end of the rubric column's button row */
 .rowacts.inbar .btn{height:100%;min-height:0;padding:0 12px;font-size:14px;box-sizing:border-box}
@@ -841,7 +851,8 @@ td.id{width:64px}
       <div class="empty" id="srcEmpty">No source clips for this task yet. Use Load videos from MEGA, or Upload Source Clips.</div></div>
     <div class="stage">
       <div class="nhead top"><label for="notesMulti">Multi-Take Moments</label>
-        <span class="nact"><span class="tip" id="mtip" aria-live="polite"></span><button class="btn" id="mcopy">Copy to clipboard</button></span></div>
+        <span class="nact"><span class="tip" id="mtip" aria-live="polite"></span><button class="btn o-cyan" id="mscan" type="button" title="Check each line against its clip: does the description match what's shown and said in that range, and does the verdict hold up">Scan Clips/Timestamps</button></span></div>
+      <div class="mtres" id="mtRes" hidden aria-live="polite"></div>
       <textarea id="notesMulti" class="notes solo" spellcheck="false" placeholder="The task's multi-take moments (column G) appear here"></textarea>
     </div>
   </div>
@@ -1107,7 +1118,7 @@ function selectTask(t){
     $("add").disabled = !sheet || !!cur.manual;
     $("taskSel").classList.toggle("manual", !!cur.manual);
   }
-  updNav(); draw(); updUndo(); setMegaBtn();
+  updNav(); draw(); updUndo(); setMegaBtn(); if (typeof mtShow === "function") mtShow(cur);
   if (cur && sheetHash && !cur.manual) lastTaskSet(sheetHash, cur.key);
   if (cur && cur.mega === "ready") warmTask(cur);
   Object.values(slots).forEach(el => { if (el !== slots.rubric) el.scrollTop = 0; });
@@ -1234,7 +1245,11 @@ function goldTimes(r, shots){
   const out = [];
   (r.ts || "").split(";").map(x => parseTs(x.trim())).filter(Boolean).forEach(p => {
     const a = p.sec, b = p.end != null ? p.end : p.sec, nm = normName(p.name);
-    shots.forEach(e => { if (!e.names.some(x => normName(stem(x)) === nm)) return;
+    /* the EDL and XML are both used: the one that places more of the rubric first, the other only for a timestamp the
+       first doesn't place (shots from the checker have no tier) */
+    const hit = e => e.names.some(x => normName(stem(x)) === nm) && !(e.s0 > b + 0.05 || e.s1 < a - 0.05);
+    const tier = shots.some(e => !e.tier && hit(e)) ? 0 : 1;
+    shots.forEach(e => { if ((e.tier || 0) !== tier || !e.names.some(x => normName(stem(x)) === nm)) return;
       if (e.s0 > b + 0.05 || e.s1 < a - 0.05) return;
       const sp = (e.s1 - e.s0) / Math.max(1e-6, e.r1 - e.r0) || 1;
       const g0 = e.r0 + (Math.max(a, e.s0) - e.s0) / sp, g1 = e.r0 + (Math.min(b, e.s1) - e.s0) / sp; out.push([g0, Math.max(g0, g1)]); });
@@ -1291,9 +1306,10 @@ async function goldLoad(t, quiet){
     /* how many of the positive rows' timestamps each one places in the edit */
     const hits = sh => !sh || !sh.length ? -1 : t.rows.filter(r => r.kind !== "E").reduce((k, r) => k + (r.ts || "").split(";").map(x => x.trim()).filter(Boolean)
       .filter(x => goldTimes({ kind: "I", ts: x }, sh).length).length, 0);
-    const hE = hits(fromE), hX = hits(fromX), shots = hX >= 0 && hX >= hE ? fromX : fromE;
+    const hE = hits(fromE), hX = hits(fromX), xFirst = hX >= 0 && hX >= hE, main = xFirst ? fromX : fromE, other = xFirst ? fromE : fromX;
+    const shots = main && main.length ? main.concat((other || []).map(e => ({ ...e, tier: 1 }))) : (other || []).map(e => ({ ...e }));
     if (!shots || !shots.length){ if (!quiet) flash("This task has no EDL or XML to find it with (or it couldn\u2019t be read). Running the EDL/XML Checker finds it from the frames instead."); return null; }
-    t._gshots = shots; t._gfrom = shots === fromX ? "XML" : "EDL"; if (!quiet) note("");
+    t._gshots = shots; t._gfrom = fromX && fromX.length && fromE && fromE.length ? "XML and EDL" : fromX && fromX.length ? "XML" : "EDL"; if (!quiet) note("");
     return shots;
   } catch (e) { if (!quiet) flash("Couldn\u2019t read the EDL or XML: " + (e.message || e)); return null; }
 }
@@ -1838,6 +1854,166 @@ function syUndo(r){
   st.base = s.base; st.done = null; st.skip = sySig(r);   /* put back: not offered again for the same edit */
   draw(); noteViewsSet(cur); dirty = true; scheduleSave(); refreshChips();
   flash((r.id || "").trim() + ": the reason and notes are back as they were.");
+}
+
+/* ---------- Multi-Take Moments > Scan Clips/Timestamps ----------
+   Checks each line ("description: Clip N a-b, acceptable / not acceptable (reason)") against the clip itself: six
+   frames across the range and what's said in it (transcribed on this computer by Whisper, from a second before to a
+   second after), sent to Claude (api/moments.js), which says whether the description matches what happens there and
+   whether the verdict's reason holds up. Lenient on times: a range only counts as wrong when the action isn't in it at
+   all. Only the listed stretches are read (a MEGA clip is streamed a range at a time, the same way the players do). */
+const MT_RE = /^(.*?):?\s*((?:[Cc]lip)\s*\d+[A-Za-z]?)\s+((?:\d+:)?\d+:[0-5]\d(?:\.\d{1,3})?)\s*(?:-|–|—|to)\s*((?:\d+:)?\d+:[0-5]\d(?:\.\d{1,3})?)\s*,?\s*(not acceptable|acceptable|unacceptable)?\s*(?:\((.*)\))?\s*$/i;
+function mtLines(txt){
+  return String(txt || "").split("\n").map((l, i) => { const m = MT_RE.exec(l.trim()); if (!m) return null;
+    return { i, line: l.trim(), desc: m[1].replace(/[:\s]+$/, "").trim(), clip: m[2].trim(), a: tSecs(m[3]), b: tSecs(m[4]), spec: m[2].trim() + " " + m[3] + "-" + m[4],
+      verdict: (m[5] || "").toLowerCase().replace("unacceptable", "not acceptable"), reason: (m[6] || "").trim() }; }).filter(x => x && x.b >= x.a);
+}
+/* ---- reading a clip's sound for one stretch, without the whole file: the MP4/MOV sample table says where the
+   audio for those seconds is; only those bytes are read, then decoded (WebCodecs) and resampled to 16 kHz ---- */
+async function mtReader(c, sig){
+  const s = await gmSrc(c, sig);
+  if (s.blob) return { size: s.blob.size, read: async (a, b) => new Uint8Array(await s.blob.slice(a, b).arrayBuffer()) };
+  return { size: s.size, read: async (a, b) => new Uint8Array(await gmRange(s.url, a, b, sig)) };
+}
+const mtFcc = (u, o) => String.fromCharCode(u[o], u[o + 1], u[o + 2], u[o + 3]);
+function mtBoxes(dv, a, b){ const out = []; let p = a;
+  while (p + 8 <= b){ let size = dv.getUint32(p), hdr = 8; const type = String.fromCharCode(dv.getUint8(p + 4), dv.getUint8(p + 5), dv.getUint8(p + 6), dv.getUint8(p + 7));
+    if (size === 1){ size = Number(dv.getBigUint64(p + 8)); hdr = 16; } else if (size === 0) size = b - p;
+    if (size < 8 || p + size > b) break; out.push({ type, start: p, body: p + hdr, end: p + size }); p += size; }
+  return out; }
+async function mtAudioIndex(c, sig){
+  if (c._mtAudio) return c._mtAudio;
+  const R = await mtReader(c, sig);
+  /* find the moov box */
+  let pos = 0, moov = null;
+  while (pos + 8 <= R.size){ const h = await R.read(pos, Math.min(R.size, pos + 16)), dv = new DataView(h.buffer, h.byteOffset, h.byteLength);
+    let size = dv.getUint32(0), hdr = 8; const type = mtFcc(h, 4); if (size === 1){ size = Number(dv.getBigUint64(8)); hdr = 16; } else if (size === 0) size = R.size - pos;
+    if (size < 8) break; if (type === "moov"){ moov = await R.read(pos + hdr, pos + size); break; } pos += size; }
+  if (!moov) throw new Error("no MP4/MOV index");
+  const dv = new DataView(moov.buffer, moov.byteOffset, moov.byteLength), find = (bx, ...path) => { for (const p of path){ if (!bx) return null; bx = mtBoxes(dv, bx.body, bx.end).find(x => x.type === p); } return bx; };
+  const top = { body: 0, end: moov.byteLength };
+  const trak = mtBoxes(dv, 0, moov.byteLength).filter(x => x.type === "trak").find(t => { const h = find(t, "mdia", "hdlr"); return h && mtFcc(moov, h.body + 8) === "soun"; });
+  if (!trak) throw new Error("no sound track");
+  const mdhd = find(trak, "mdia", "mdhd"), v = dv.getUint8(mdhd.body), ts = dv.getUint32(mdhd.body + (v ? 20 : 12));
+  const stbl = find(trak, "mdia", "minf", "stbl"), st = Object.fromEntries(mtBoxes(dv, stbl.body, stbl.end).map(x => [x.type, x]));
+  const entry = st.stsd.body + 8, fourcc = mtFcc(moov, entry + 4);
+  if (fourcc !== "mp4a") throw new Error("the sound is " + fourcc + ", not AAC");
+  /* the decoder setup (AudioSpecificConfig) inside esds, which QuickTime files tuck inside a "wave" box */
+  let esds = -1; for (let i = entry + 8; i < Math.min(st.stsd.end, entry + dv.getUint32(entry)) - 4; i++) if (moov[i] === 0x65 && moov[i + 1] === 0x73 && moov[i + 2] === 0x64 && moov[i + 3] === 0x73){ esds = i + 8; break; }
+  if (esds < 0) throw new Error("no AAC setup");
+  let p = esds, asc = null; const len = () => { let n = 0, b; do { b = moov[p++]; n = (n << 7) | (b & 0x7f); } while (b & 0x80); return n; };
+  const end = esds + 200;
+  while (p < end && !asc){ const tag = moov[p++], n = len();
+    if (tag === 0x03){ const fl = moov[p + 2]; p += 3; if (fl & 0x80) p += 2; if (fl & 0x40) p += 1 + moov[p]; if (fl & 0x20) p += 2; }
+    else if (tag === 0x04) p += 13; else if (tag === 0x05){ asc = moov.slice(p, p + n); } else p += n; }
+  if (!asc || asc.length < 2) throw new Error("no AAC setup");
+  const aot = asc[0] >> 3, fi = ((asc[0] & 7) << 1) | (asc[1] >> 7), chans = (asc[1] >> 3) & 15;
+  const rate = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350][fi] || 48000;
+  /* sample sizes, offsets and times */
+  const n = dv.getUint32(st.stsz.body + 8), fixed = dv.getUint32(st.stsz.body + 4), sizes = new Uint32Array(n);
+  for (let i = 0; i < n; i++) sizes[i] = fixed || dv.getUint32(st.stsz.body + 12 + i * 4);
+  const co = st.stco || st.co64, nco = dv.getUint32(co.body + 4), offs = new Float64Array(n), nsc = dv.getUint32(st.stsc.body + 4); let s = 0;
+  for (let r = 0; r < nsc; r++){ const first = dv.getUint32(st.stsc.body + 8 + r * 12) - 1, per = dv.getUint32(st.stsc.body + 12 + r * 12), last = r + 1 < nsc ? dv.getUint32(st.stsc.body + 8 + (r + 1) * 12) - 1 : nco;
+    for (let k = first; k < last && s < n; k++){ let o = st.co64 ? Number(dv.getBigUint64(co.body + 8 + k * 8)) : dv.getUint32(co.body + 8 + k * 4); for (let j = 0; j < per && s < n; j++){ offs[s] = o; o += sizes[s]; s++; } } }
+  const times = new Float64Array(n), nst = dv.getUint32(st.stts.body + 4); let t0 = 0; s = 0;
+  for (let r = 0; r < nst; r++){ const cnt = dv.getUint32(st.stts.body + 8 + r * 8), d = dv.getUint32(st.stts.body + 12 + r * 8); for (let j = 0; j < cnt && s < n; j++){ times[s++] = t0 / ts; t0 += d; } }
+  return (c._mtAudio = { R, sizes, offs, times, n, rate, chans: chans || 2, codec: "mp4a.40." + (aot || 2), asc });
+}
+/* 16 kHz mono for [a, b] of the clip */
+async function mtAudio(c, a, b, sig){
+  const A = await mtAudioIndex(c, sig);
+  let i0 = 0; while (i0 < A.n - 1 && A.times[i0 + 1] <= a) i0++; let i1 = i0; while (i1 < A.n && A.times[i1] < b) i1++;
+  i0 = Math.max(0, i0 - 2); if (i1 <= i0) return null;
+  const chunks = [];
+  for (let i = i0; i < i1;){ let j = i, bytes = 0; while (j < i1 && (j === i || A.offs[j] === A.offs[j - 1] + A.sizes[j - 1]) && bytes < 4e6) bytes += A.sizes[j++];
+    const buf = await A.R.read(A.offs[i], A.offs[i] + bytes); let o = 0;
+    for (let k = i; k < j; k++){ chunks.push({ t: A.times[k], data: buf.subarray(o, o + A.sizes[k]) }); o += A.sizes[k]; } i = j; tsCheck(sig); }
+  const parts = []; let failed = null;
+  const dec = new AudioDecoder({ output: d => { const ch = d.numberOfChannels, fr = d.numberOfFrames, m = new Float32Array(fr), tmp = new Float32Array(fr);
+    for (let q = 0; q < ch; q++){ d.copyTo(tmp, { planeIndex: q, format: "f32-planar" }); for (let x = 0; x < fr; x++) m[x] += tmp[x] / ch; }
+    parts.push({ t: d.timestamp / 1e6, m, rate: d.sampleRate }); d.close(); }, error: e => { failed = e; } });
+  dec.configure({ codec: A.codec, sampleRate: A.rate, numberOfChannels: A.chans, description: A.asc });
+  chunks.forEach(ch => dec.decode(new EncodedAudioChunk({ type: "key", timestamp: Math.round(ch.t * 1e6), data: ch.data })));
+  await dec.flush().catch(e => { failed = e; }); try { dec.close(); } catch (_) {}
+  if (failed || !parts.length) throw new Error("the sound couldn't be decoded");
+  parts.sort((x, y) => x.t - y.t);
+  const rate = parts[0].rate, start = parts[0].t, total = parts.reduce((k, x) => k + x.m.length, 0), all = new Float32Array(total); let o = 0; parts.forEach(x => { all.set(x.m, o); o += x.m.length; });
+  /* trim to [a, b] and resample */
+  const s0 = Math.max(0, Math.round((a - start) * rate)), s1 = Math.min(total, Math.round((b - start) * rate)); if (s1 - s0 < rate * 0.3) return null;
+  const seg = all.subarray(s0, s1), ctx = new OfflineAudioContext(1, Math.ceil(seg.length * 16000 / rate), 16000), ab = ctx.createBuffer(1, seg.length, rate);
+  ab.copyToChannel(seg, 0); const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination); src.start();
+  return { pcm: (await ctx.startRendering()).getChannelData(0), from: start + s0 / rate };
+}
+/* six frames across the range, in one picture with their times */
+async function mtSheet(c, a, b, sig){
+  const info = await fcInfo(c.url, sig), asp = info.w && info.h ? info.w / info.h : 9 / 16;
+  const tall = asp < 1, W = tall ? 170 : 256, H = Math.round(W / asp), k = b - a < 1.2 ? 3 : 6;
+  const times = Array.from({ length: k }, (_, i) => +(a + (b - a) * (k === 1 ? 0.5 : (i + 0.5) / k)).toFixed(2));
+  const fr = await fcGrab(c.url, times, W, H, sig), cols = tall ? k : Math.min(3, k), rows = Math.ceil(k / cols);
+  const cv = document.createElement("canvas"); cv.width = cols * W + (cols - 1) * 4; cv.height = rows * (H + 18) + (rows - 1) * 4;
+  const g = cv.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height); g.font = "13px sans-serif"; g.fillStyle = "#fff";
+  fr.forEach((f, i) => { const x = (i % cols) * (W + 4), y = Math.floor(i / cols) * (H + 22); g.drawImage(f, x, y + 18); g.fillText(fmtC(times[i]), x + 4, y + 13); });
+  return cv.toDataURL("image/jpeg", 0.82).split(",")[1];
+}
+let mtBusy = false;
+async function mtScan(){
+  const t = cur; if (!t || mtBusy) return;
+  saveTexts();
+  const lines = mtLines(t.text.multi != null ? t.text.multi : sc(t.n, "multi"));
+  if (!lines.length){ flash("No lines like “description: Clip 1 0:02.50-0:05.00, acceptable” to check."); return; }
+  if (!t.vids.clips.length){ flash("Load the source clips first (Load videos from MEGA, or Upload Source Clips)."); return; }
+  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for):"); if (!v) return; tcPass = v; }
+  mtBusy = true; const ctl = new AbortController(), sig = ctl.signal; t._mtCtl = ctl;
+  const say = m => { if (t === cur) mtShow(t, m); };
+  const sigTxt = hashText(lines.map(l => l.line).join("\n"));
+  try {
+    const items = [];
+    for (const [k, l] of lines.entries()){
+      tsCheck(sig);
+      say("Reading " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
+      const c = t.vids.clips.find(x => normName(stem(x.name)) === normName(l.clip));
+      if (!c){ items.push({ ...l, missing: true }); continue; }
+      let sheet = null, words = null, why = "";
+      try { sheet = await mtSheet(c, l.a, l.b, sig); } catch (e) { if (e.name === "AbortError") throw e; why = "frames: " + (e.message || e); }
+      try { const au = await mtAudio(c, Math.max(0, l.a - 1), l.b + 1, sig);
+        if (au){ say("Listening to " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…"); const tr = tsPhrases(await tsAsr(au.pcm, sig, () => {}));
+          words = (tr.chunks || []).map(x => ({ start: +(au.from + x.start).toFixed(2), end: +(au.from + (x.end != null ? x.end : x.start)).toFixed(2), text: x.text })); } }
+      catch (e) { if (e.name === "AbortError") throw e; why += (why ? "; " : "") + "sound: " + (e.message || e); }
+      items.push({ ...l, sheet, words, why });
+    }
+    say("Asking Claude about " + items.length + " lines…");
+    const results = {};
+    for (let s = 0; s < items.length; s += 8){
+      const batch = items.slice(s, s + 8).filter(x => !x.missing);
+      if (!batch.length) continue;
+      const res = await fetch("/api/moments", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass }, signal: sig,
+        body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), items: batch.map(x => ({ k: x.i, desc: x.desc, range: x.spec, verdict: x.verdict, reason: x.reason, words: x.words, sheet: x.sheet, note: x.why })) }) });
+      if (res.status === 401){ tcPass = ""; throw new Error("Wrong password. Click Scan Clips/Timestamps to try again."); }
+      if (res.status === 404) throw new Error("api/moments.js isn't on the site yet. Upload it with the other files, then redeploy.");
+      const d = await res.json().catch(() => ({})); if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
+      (d.report.results || []).forEach(r => { results[r.k] = r; });
+      say("Asking Claude… " + Math.min(items.length, s + 8) + " of " + items.length + " lines");
+    }
+    items.filter(x => x.missing).forEach(x => { results[x.i] = { k: x.i, status: "issue", note: x.clip + " isn't loaded for this task." }; });
+    t.mtScan = { sig: sigTxt, lines, results };
+  } catch (e) { if (e.name !== "AbortError") flash("The scan stopped: " + (e.message || e)); }
+  finally { mtBusy = false; t._mtCtl = null; if (t === cur) mtShow(t); }
+}
+/* the results box above the notes */
+function mtShow(t, busyMsg){
+  const box = $("mtRes"); if (!box) return;
+  if (!t || (!busyMsg && !t.mtScan)){ box.hidden = true; box.innerHTML = ""; relayout(); return; }
+  if (busyMsg){ box.hidden = false; box.innerHTML = '<div class="mthead"><b>Scanning</b><span class="mtmsg">' + esc(busyMsg) + '</span><button class="btn" type="button" data-mt="stop">Stop</button></div>'; relayout(); return; }
+  const S = t.mtScan, now = mtLines(t.text.multi != null ? t.text.multi : sc(t.n, "multi")), stale = hashText(now.map(l => l.line).join("\n")) !== S.sig;
+  const rows = S.lines.map(l => ({ l, r: S.results[l.i] || { status: "unsure", note: "No answer for this line." } }));
+  const bad = rows.filter(x => x.r.status !== "ok"), ok = rows.length - bad.length;
+  box.hidden = false;
+  box.innerHTML = '<div class="mthead"><b>' + (bad.length ? bad.length + (bad.length === 1 ? " line to look at" : " lines to look at") : "All lines look right") + '</b><span class="mtmsg">' + ok + " of " + rows.length + " look right"
+    + (stale ? " · the notes changed since this scan" : "") + '</span><button class="btn" type="button" data-mt="close" aria-label="Close the results">Close</button></div>'
+    + rows.map(({ l, r }) => '<div class="mtrow ' + (r.status === "ok" ? "ok" : r.status === "issue" ? "bad" : "unsure") + '"><span class="mtic">' + (r.status === "ok" ? "✓" : r.status === "issue" ? "!" : "?") + '</span>'
+      + '<span class="mtline"><span class="tslink" data-mtclip="' + escA(l.spec) + '">' + esc(l.spec) + '</span> ' + esc(l.desc) + (l.verdict ? ' <i>(' + esc(l.verdict) + ')</i>' : "")
+      + (r.status !== "ok" && r.note ? '<span class="mtnote">' + esc(r.note) + '</span>' : "") + '</span></div>').join("");
+  relayout();
 }
 
 /* ---------- undo (per task) ---------- */
@@ -2727,7 +2903,11 @@ function wireCopy(btn, area, tipId){
     copyText(t, tip);
   });
 }
-wireCopy("gcopy", "notesGood", "gtip"); wireCopy("bcopy", "notesBad", "btip"); wireCopy("mcopy", "notesMulti", "mtip");
+wireCopy("gcopy", "notesGood", "gtip"); wireCopy("bcopy", "notesBad", "btip"); $("mscan").addEventListener("click", mtScan);
+$("mtRes").addEventListener("click", e => { const b = e.target.closest("[data-mt], [data-mtclip]"); if (!b) return;
+  if (b.dataset.mt === "stop"){ if (cur && cur._mtCtl) cur._mtCtl.abort(); return; }
+  if (b.dataset.mt === "close"){ if (cur) cur.mtScan = null; mtShow(cur); return; }
+  if (b.dataset.mtclip) viewSpec(b.dataset.mtclip, -1); });
 ["notesPrompt", "notesMulti", "notesGood", "notesBad"].forEach(id => $(id).addEventListener("input", () => { saveTexts(); scheduleSave(); }));
 
 /* Prompt text size */
