@@ -638,10 +638,10 @@ td.id{width:64px}
       <button class="tab" role="tab" aria-selected="false" data-tab="tri">R2 Review</button>
     </div>
     <div class="tabgrp testing" role="presentation">
-      <button class="tab" role="tab" aria-selected="false" data-tab="test">Prompt Builder</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="multi">Multi-Take Scan</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="files">EDL/XML Checker</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="clips">Clips Scanner</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="files">EDL/XML Checker</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="multi">Multi-Take Scan</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="test">Prompt Builder</button>
     </div>
   </nav>
   <div class="bar">
@@ -1157,7 +1157,7 @@ $("taskSearch").addEventListener("keydown", e => {
 const noteGone = new Set();
 function note(t){ if (t && noteGone.has(t)) t = ""; $("msgTxt").textContent = t; const was = $("msg").hidden; $("msg").hidden = !t; if (was !== !t) relayout(); }
 /* the message bar showing or going away moves everything below it: the videos and boxes are sized to the window again */
-function relayout(){ requestAnimationFrame(() => { try { if (typeof isView === "function" && isView(curTab) && typeof autoVidH === "function") autoVidH(); if (typeof fitPanes === "function") fitPanes(); if (typeof placeSwap === "function") placeSwap(); } catch (_) {} }); }
+function relayout(){ requestAnimationFrame(() => { try { if (typeof autoVidH === "function") autoVidH(); if (typeof fitPanes === "function") fitPanes(); if (typeof placeSwap === "function") placeSwap(); } catch (_) {} }); }
 $("msgX").addEventListener("click", () => { const t = $("msgTxt").textContent; if (t) noteGone.add(t); note(""); });
 
 /* ---------- rubric table ---------- */
@@ -2179,7 +2179,9 @@ function showTab(t){
     placeVids(); if (t === "clips") csRenderClips(true);
     slots[t].appendChild(rubricBox);
     placeRowActs();
+    autoVidH();                                          /* each tab's video sits at its own height: refit it to this tab's screen */
     fitPanes();
+    requestAnimationFrame(() => { autoVidH(); fitPanes(); });
     document.querySelectorAll("#body textarea").forEach(fit);
     applyPos(pos);
   }
