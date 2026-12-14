@@ -1962,50 +1962,83 @@ async function mtScan(){
   const lines = mtLines(t.text.multi != null ? t.text.multi : sc(t.n, "multi"));
   if (!lines.length){ flash("No lines like “description: Clip 1 0:02.50-0:05.00, acceptable” to check."); return; }
   if (!t.vids.clips.length){ flash("Load the source clips first (Load videos from MEGA, or Upload Source Clips)."); return; }
-  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for):"); if (!v) return; tcPass = v; }
   mtBusy = true; const ctl = new AbortController(), sig = ctl.signal; t._mtCtl = ctl;
   const say = m => { if (t === cur) mtShow(t, m); };
-  const sigTxt = hashText(lines.map(l => l.line).join("\n"));
+  const sigTxt = hashText(lines.map(l => l.line).join("\n")), prompt = t.text.prompt || sc(t.n, "prompt");
+  const clipOf = l => t.vids.clips.find(x => normName(stem(x.name)) === normName(l.clip));
+  /* saved per line: Claude's answer (by the line's exact text, its clip and the prompt), and what was read for its range
+     (frames and transcript, by clip and range), so a re-scan only does what changed */
+  const ansKey = (l, c) => "mtans:" + hashText(rrVid(c) + "|" + l.line + "|" + hashText(prompt || ""));
+  const matKey = (l, c) => "mtmat:" + hashText(rrVid(c) + "|" + l.a.toFixed(2) + "-" + l.b.toFixed(2));
+  /* reading frames, sound and running the speech model compete with a playing video for the computer (and the MEGA
+     stream), so the scan waits while any video plays and carries on when it's paused */
+  const hold = async () => { let told = false; while (typeof gmPlaying === "function" && gmPlaying()){ if (!told){ say("Paused while a video plays… it carries on when you pause it."); told = true; } await new Promise(r => setTimeout(r, 400)); tsCheck(sig); } };
+  const results = {}; let asked = 0, toAsk = 0, read = 0, toRead = 0, stage = "";
+  const progress = () => say((toRead ? "Read " + read + " of " + toRead + " lines" + (stage ? " (" + stage + ")" : "") : "") + (toAsk ? (toRead ? " · " : "") + "Claude checked " + asked + " of " + toAsk : "") + "…");
   try {
-    const items = [];
-    /* reading frames, sound and running the speech model compete with a playing video for the computer (and the MEGA
-       stream), so the scan waits while any video plays and carries on when it's paused */
-    const hold = async () => { let told = false; while (typeof gmPlaying === "function" && gmPlaying()){ if (!told){ say("Paused while a video plays\u2026 it carries on when you pause it."); told = true; } await new Promise(r => setTimeout(r, 400)); tsCheck(sig); } };
-    for (const [k, l] of lines.entries()){
-      tsCheck(sig); await hold();
-      say("Reading " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
-      const c = t.vids.clips.find(x => normName(stem(x.name)) === normName(l.clip));
-      if (!c){ items.push({ ...l, missing: true }); continue; }
-      let sheet = null, words = null, why = "";
+    /* lines already answered (unchanged since a scan) need nothing more */
+    const todo = [];
+    for (const l of lines){ const c = clipOf(l);
+      if (!c){ results[l.i] = { k: l.i, status: "issue", note: l.clip + " isn't loaded for this task." }; continue; }
+      const got = await rrMeasGet(ansKey(l, c)); if (got && got.status){ results[l.i] = { ...got, k: l.i }; continue; }
+      todo.push({ l, c }); }
+    toRead = todo.length; toAsk = todo.length;
+    if (todo.length && !tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for):"); if (!v) throw Object.assign(new Error("Stopped."), { name: "AbortError" }); tcPass = v; }
+    progress();
+    /* what's in a line's range: frames and sound are fetched while the line before is being transcribed */
+    const fetchMat = async ({ l, c }) => {
+      const saved = await rrMeasGet(matKey(l, c)); if (saved) return { saved };
+      await hold(); let sheet = null, au = null, why = "";
       try { sheet = await mtSheet(c, l.a, l.b, sig); } catch (e) { if (e.name === "AbortError") throw e; why = "frames: " + (e.message || e); }
-      try { await hold(); const au = await mtAudio(c, Math.max(0, l.a - 1), l.b + 1, sig);
-        if (au){ await hold(); say("Listening to " + l.spec + " (" + (k + 1) + " of " + lines.length + ")…");
-          const raw = await tsAsr(au.pcm, sig, () => {}, true), dur = au.pcm.length / 16000;
-          /* times outside the snippet can't be right: kept as text only, so Claude isn't told a line is said elsewhere */
-          (raw.chunks || []).forEach((x, q, all) => { if (x.end == null) x.end = q + 1 < all.length && all[q + 1].start != null ? all[q + 1].start : dur;
-            if (!(x.start >= -0.2 && x.start <= dur + 0.2)) x.start = x.end = null; });
-          const ok = (raw.chunks || []).every(x => x.start != null), tr = ok ? tsPhrases(raw) : raw;
-          words = ok ? (tr.chunks || []).map(x => ({ start: +(au.from + x.start).toFixed(2), end: +(au.from + Math.max(x.start, x.end)).toFixed(2), text: x.text }))
-            : [{ start: +au.from.toFixed(2), end: +(au.from + dur).toFixed(2), text: (raw.text || "").trim() + " (word times not available; this is everything said in the range shown)" }]; } }
-      catch (e) { if (e.name === "AbortError") throw e; why += (why ? "; " : "") + "sound: " + (e.message || e); }
-      items.push({ ...l, sheet, words, why });
-    }
-    say("Asking Claude about " + items.length + " lines…");
-    const results = {};
-    for (let s = 0; s < items.length; s += 8){
-      const batch = items.slice(s, s + 8).filter(x => !x.missing);
-      if (!batch.length) continue;
+      try { au = await mtAudio(c, Math.max(0, l.a - 1), l.b + 1, sig); } catch (e) { if (e.name === "AbortError") throw e; why += (why ? "; " : "") + "sound: " + (e.message || e); }
+      return { sheet, au, why };
+    };
+    const listen = async (m, l) => {
+      if (m.saved) return m.saved;
+      let words = null, why = m.why;
+      if (m.au){ try { await hold(); stage = "listening to " + l.spec; progress();
+        const au = m.au, raw = await tsAsr(au.pcm, sig, () => {}, true), dur = au.pcm.length / 16000;
+        /* times outside the snippet can't be right: kept as text only, so Claude isn't told a line is said elsewhere */
+        (raw.chunks || []).forEach((x, q, all) => { if (x.end == null) x.end = q + 1 < all.length && all[q + 1].start != null ? all[q + 1].start : dur;
+          if (!(x.start >= -0.2 && x.start <= dur + 0.2)) x.start = x.end = null; });
+        const ok = (raw.chunks || []).every(x => x.start != null), tr = ok ? tsPhrases(raw) : raw;
+        words = ok ? (tr.chunks || []).map(x => ({ start: +(au.from + x.start).toFixed(2), end: +(au.from + Math.max(x.start, x.end)).toFixed(2), text: x.text }))
+          : [{ start: +au.from.toFixed(2), end: +(au.from + dur).toFixed(2), text: (raw.text || "").trim() + " (word times not available; this is everything said in the range shown)" }]; }
+        catch (e) { if (e.name === "AbortError") throw e; why += (why ? "; " : "") + "sound: " + (e.message || e); } }
+      const mat = { sheet: m.sheet, words, why };
+      if (m.sheet) rrMeasPut(matKey(l, todo.find(x => x.l === l).c), mat);
+      return mat;
+    };
+    /* Claude: a batch goes out as soon as 8 lines are ready, up to 3 at once */
+    const flight = []; let pend = [], fatal = null;
+    const ask = async batch => {
       const res = await fetch("/api/moments", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass }, signal: sig,
-        body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), items: batch.map(x => ({ k: x.i, desc: x.desc, range: x.spec, verdict: x.verdict, reason: x.reason, words: x.words, sheet: x.sheet, note: x.why })) }) });
+        body: JSON.stringify({ prompt, items: batch.map(x => ({ k: x.l.i, desc: x.l.desc, range: x.l.spec, verdict: x.l.verdict, reason: x.l.reason, words: x.mat.words, sheet: x.mat.sheet, note: x.mat.why })) }) });
       if (res.status === 401){ tcPass = ""; throw new Error("Wrong password. Click Scan Clips/Timestamps to try again."); }
       if (res.status === 404) throw new Error("api/moments.js isn't on the site yet. Upload it with the other files, then redeploy.");
       const d = await res.json().catch(() => ({})); if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
-      (d.report.results || []).forEach(r => { results[r.k] = r; });
-      say("Asking Claude… " + Math.min(items.length, s + 8) + " of " + items.length + " lines");
+      (d.report.results || []).forEach(r => { const x = batch.find(y => y.l.i === r.k); if (!x) return; results[r.k] = r;
+        if (r.status) rrMeasPut(ansKey(x.l, x.c), { status: r.status, note: r.note || "" }); });
+      asked += batch.length; progress();
+    };
+    const send = async () => { const batch = pend; pend = [];
+      while (flight.filter(p => !p.done).length >= 3) await Promise.race(flight.filter(p => !p.done).map(p => p.p));
+      const f = { done: false }; f.p = ask(batch).catch(e => { fatal = fatal || e; }).finally(() => { f.done = true; }); flight.push(f); };
+    let next = todo.length ? fetchMat(todo[0]) : null;
+    for (let k = 0; k < todo.length; k++){
+      tsCheck(sig); if (fatal) throw fatal;
+      stage = "reading " + todo[k].l.spec; progress();
+      const m = await next;
+      next = k + 1 < todo.length ? fetchMat(todo[k + 1]) : null;              /* the next line is read while this one is heard */
+      if (next) next.catch(() => {});
+      const mat = await listen(m, todo[k].l); read++; stage = ""; progress();
+      pend.push({ ...todo[k], mat });
+      if (pend.length >= 8) await send();
     }
-    items.filter(x => x.missing).forEach(x => { results[x.i] = { k: x.i, status: "issue", note: x.clip + " isn't loaded for this task." }; });
+    if (pend.length) await send();
+    await Promise.all(flight.map(f => f.p)); if (fatal) throw fatal;
     t.mtScan = { sig: sigTxt, lines, results };
-  } catch (e) { if (e.name !== "AbortError") flash("The scan stopped: " + (e.message || e)); }
+  } catch (e) { if (e.name !== "AbortError") flash("The scan stopped: " + (e.message || e)); else if (Object.keys(results).length) t.mtScan = { sig: sigTxt, lines, results, partial: true }; }
   finally { mtBusy = false; t._mtCtl = null; if (t === cur) mtShow(t); }
 }
 /* the results box above the notes */
@@ -2018,7 +2051,7 @@ function mtShow(t, busyMsg){
   const bad = rows.filter(x => x.r.status !== "ok"), ok = rows.length - bad.length;
   box.hidden = false;
   box.innerHTML = '<div class="mthead"><b>' + (bad.length ? bad.length + (bad.length === 1 ? " line to look at" : " lines to look at") : "All lines look right") + '</b><span class="mtmsg">' + ok + " of " + rows.length + " look right"
-    + (stale ? " · the notes changed since this scan" : "") + '</span><button class="btn" type="button" data-mt="close" aria-label="Close the results">Close</button></div>'
+    + (stale ? " · the notes changed since this scan" : "") + (S.partial ? " · stopped before the end" : "") + '</span><button class="btn" type="button" data-mt="close" aria-label="Close the results">Close</button></div>'
     + rows.map(({ l, r }) => '<div class="mtrow ' + (r.status === "ok" ? "ok" : r.status === "issue" ? "bad" : "unsure") + '"><span class="mtic">' + (r.status === "ok" ? "✓" : r.status === "issue" ? "!" : "?") + '</span>'
       + '<span class="mtline"><span class="tslink" data-mtclip="' + escA(l.spec) + '">' + esc(l.spec) + '</span> ' + esc(l.desc) + (l.verdict ? ' <i>(' + esc(l.verdict) + ')</i>' : "")
       + (r.status !== "ok" && r.note ? '<span class="mtnote">' + esc(r.note) + '</span>' : "") + '</span></div>').join("");
