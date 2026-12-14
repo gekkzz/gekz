@@ -4173,7 +4173,8 @@ function tsParseFCPXML(doc, gdur){
     let name = a.getAttribute("name") || ""; const file = decodeURIComponent(src.split("/").pop() || "");
     if (!/\.[a-z0-9]{2,5}$/i.test(name) && file) name = file;
     const still = /\.(png|jpe?g|gif|bmp|tiff?|psd|heic|webp)$/i.test(name);
-    assets[a.getAttribute("id")] = { name, still, start: T(a.getAttribute("start")) || 0, video: !still && (a.getAttribute("hasVideo") === "1" || /\.(mp4|mov|m4v|mxf|avi|mkv|mts)$/i.test(name)) };
+    assets[a.getAttribute("id")] = { name, still, start: T(a.getAttribute("start")) || 0, video: !still && (a.getAttribute("hasVideo") === "1" || /\.(mp4|mov|m4v|mxf|avi|mkv|mts)$/i.test(name)),
+      sound: !still && (a.getAttribute("hasAudio") === "1" || (a.getAttribute("hasAudio") == null && /\.(mp4|mov|m4v|wav|mp3|m4a|aac|aif|aiff)$/i.test(name))) };
   });
   /* several projects in one library: the one whose length is closest to the golden edit's */
   const seqs = [...doc.querySelectorAll("project > sequence")], seq = gdur > 0 && seqs.length > 1 ? seqs.slice().sort((a, b) => Math.abs((T(a.getAttribute("duration")) || 0) - gdur) - Math.abs((T(b.getAttribute("duration")) || 0) - gdur))[0] : seqs[0] || doc.querySelector("sequence");
@@ -4207,7 +4208,7 @@ function tsParseFCPXML(doc, gdur){
     if (kfs.length >= 2) return { s0: Math.abs(kfs[0].v), s1: Math.abs(kfs[kfs.length - 1].v), kf: [kfs[0].t, kfs[kfs.length - 1].t], ...look };
     const v = Math.abs(pv(at.getAttribute("scale"))); return { s0: v, s1: v, kf: null, ...look };
   };
-  const items = [], titles = [], audio = [], transitions = [];
+  const items = [], titles = [], audio = [], transitions = [], audioAll = [];
   /* one timeline element at record time r0 (its local start is S) */
   const visit = (el, r0, lane, clipTo = null, depth = 0) => {
     const tag = el.tagName, dur = T(el.getAttribute("duration")) || 0, S = T(el.getAttribute("start")) || 0;
@@ -4227,6 +4228,14 @@ function tsParseFCPXML(doc, gdur){
     if (tag === "title"){ const txt = [...el.querySelectorAll("text")].map(t => t.textContent.replace(/\s+/g, " ").trim()).filter(Boolean).join(" / ");
       if (txt) titles.push({ t0: +r0.toFixed(2), t1: +(r0 + dur).toFixed(2), text: txt.slice(0, 300) }); }
     let ref = el.getAttribute("ref"), vEl = null;
+    /* every place a file's own sound plays: an asset-clip with sound, a clip's <audio> parts, a connected <audio>. A clip
+       holding only a <video> part plays its picture without its sound (used to tell what the golden edit's sound is) */
+    if (dur > 0 && el.getAttribute("enabled") !== "0"){
+      const pushA = id => { const a = assets[id]; if (a && a.sound) audioAll.push({ r0, r1: r0 + dur, name: a.name }); };
+      if (tag === "asset-clip" && el.getAttribute("audioRole") !== "none") pushA(el.getAttribute("ref"));
+      else if (tag === "audio") pushA(el.getAttribute("ref"));
+      else if (tag === "clip") kids(el).filter(c => c.tagName === "audio" && !c.hasAttribute("lane")).forEach(c => pushA(c.getAttribute("ref")));
+    }
     if ((tag === "asset-clip" || tag === "clip") && dur > 0){ const a0 = assets[ref || (kids(el).find(c => c.tagName === "audio") || { getAttribute: () => null }).getAttribute("ref")];
       if (a0 && !a0.video) audio.push({ r0, r1: r0 + dur, name: a0.name, s: S - (a0.start || 0) }); }
     if (tag === "clip"){ vEl = kids(el).find(c => c.tagName === "video" || c.tagName === "asset-clip"); ref = vEl && vEl.getAttribute("ref"); }
@@ -4247,10 +4256,11 @@ function tsParseFCPXML(doc, gdur){
     /* things connected to this element (B-roll above it, titles, audio) are placed in its local time */
     kids(el).forEach(c => { if (!c.hasAttribute("offset") || c.tagName === "video" && c === vEl || c.tagName === "timeMap") return;
       const cl = +(c.getAttribute("lane") || 0); if (!cl && !["title", "clip", "asset-clip", "gap", "ref-clip", "sync-clip", "mc-clip", "video"].includes(c.tagName)) return;
+      if (c.tagName === "audio" && !c.hasAttribute("lane") && el.tagName === "clip") return;     /* the clip's own sound part: counted above */
       visit(c, r0 + (T(c.getAttribute("offset")) - S), lane + cl, clipTo, depth); });
   };
   kids(spine).forEach(el => { const off = T(el.getAttribute("offset")); if (off != null) visit(el, off - tc0, 0); });
-  return { items, titles, fps, audio, transitions, size: fsize[seq.getAttribute("format")] || null };
+  return { items, titles, fps, audio, transitions, audioAll, size: fsize[seq.getAttribute("format")] || null };
 }
 function tsParseXML(text, hidden, gdur){
   const doc = new DOMParser().parseFromString(String(text || "").replace(/^\uFEFF/, ""), "application/xml");
