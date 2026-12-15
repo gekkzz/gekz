@@ -1119,6 +1119,7 @@ function selectTask(t){
     $("taskSel").classList.toggle("manual", !!cur.manual);
   }
   updNav(); draw(); updUndo(); setMegaBtn(); if (typeof mtShow === "function") mtShow(cur);
+  if (typeof gmLastUse !== "undefined") gmLastUse = Date.now();       /* background matching waits until you've settled in */
   if (cur && sheetHash && !cur.manual) lastTaskSet(sheetHash, cur.key);
   if (cur && cur.mega === "ready") warmTask(cur);
   Object.values(slots).forEach(el => { if (el !== slots.rubric) el.scrollTop = 0; });
@@ -8465,7 +8466,19 @@ function gmZoomFP(r, z, aspect, px = 0.5, py = 0.5){
 }
 const gmBusyOther = () => rrHeavy.busy();
 const gmPlaying = () => [...document.querySelectorAll("video")].some(v => !v.paused && !v.ended);
-const gmPause = async sig => { while (gmBusyOther() || gmPlaying()){ await new Promise(r => setTimeout(r, 1500)); tsCheck(sig); } };
+/* the matching stays out of the way of watching: it starts only after 20 s with no playing or seeking (and 20 s after a
+   task opens), and the moment a video is played or sought it stops what it's reading (finished stretches are kept; it
+   picks up again after the next quiet spell). Its reads go through the same MEGA stream as the players', so a first
+   click on a timestamp would otherwise wait behind them. */
+const GM_QUIET = 20000;
+var gmLastUse = Date.now();
+["play", "seeking", "playing"].forEach(ev => document.addEventListener(ev, e => {
+  if (!e.target || e.target.tagName !== "VIDEO" || (typeof isWarmEl === "function" && isWarmEl(e.target))) return;
+  gmLastUse = Date.now();
+  if (gmJob){ const t = gmJob.t; gmJob.ctl.abort(); gmJob = null; gmTried.delete(t); }
+}, true));
+const gmQuiet = () => Date.now() - gmLastUse > GM_QUIET && !gmPlaying();
+const gmPause = async sig => { while (gmBusyOther() || !gmQuiet()){ await new Promise(r => setTimeout(r, 1500)); tsCheck(sig); } };
 /* the matching math runs in its own worker, so the page stays responsive while it works */
 let gmMatchURL = null;
 function gmMatcher(){
@@ -8512,14 +8525,19 @@ async function gmRun(t, sigK){
     if (!targets.length) return;
     const T = targets[0];
     await gmPause(sig);
-    T.src = await gmSrc(T.v, sig); const gi = await gmWorker(T.src, sig, { infoOnly: true });
-    if (!gi.decoded) throw new Error(gi.reason || "the generated video can't be decoded in this browser");
-    const rot = (gi.info.rotation || 0) % 180 !== 0; T.aspect = rot ? gi.info.height / gi.info.width : gi.info.width / gi.info.height;
-    T.fpo = { w: TS_FP_W, h: Math.max(16, Math.round(TS_FP_W / T.aspect)), fps: GM_FPS, aspect: T.aspect };
-    await gmPause(sig);
-    const gr = await gmWorker(T.src, sig, { full: true, fp: T.fpo });
-    if (!gr.decoded || !gr.fp || !gr.times || !gr.times.length) throw new Error(gr.reason || "the generated video couldn't be read");
-    mw = gmMatcher(); await mw.ask({ G: { fp: gr.fp, times: gr.times, w: gr.w, h: gr.h } }, [gr.fp.buffer]);
+    let gr = t._gmG && t._gmG.vid === rrVid(T.v) ? t._gmG : null;         /* read once per task, kept if it's interrupted later */
+    if (!gr){
+      T.src = await gmSrc(T.v, sig); const gi = await gmWorker(T.src, sig, { infoOnly: true });
+      if (!gi.decoded) throw new Error(gi.reason || "the generated video can't be decoded in this browser");
+      const rot = (gi.info.rotation || 0) % 180 !== 0, aspect = rot ? gi.info.height / gi.info.width : gi.info.width / gi.info.height;
+      const fpo = { w: TS_FP_W, h: Math.max(16, Math.round(TS_FP_W / aspect)), fps: GM_FPS, aspect };
+      await gmPause(sig);
+      const r = await gmWorker(T.src, sig, { full: true, fp: fpo });
+      if (!r.decoded || !r.fp || !r.times || !r.times.length) throw new Error(r.reason || "the generated video couldn't be read");
+      gr = t._gmG = { vid: rrVid(T.v), fp: r.fp, times: r.times, w: r.w, h: r.h, aspect, fpo };
+    }
+    T.aspect = gr.aspect; T.fpo = gr.fpo;
+    mw = gmMatcher(); await mw.ask({ G: { fp: gr.fp.slice(), times: gr.times, w: gr.w, h: gr.h } });
     const byClip = new Map(); T.todo.forEach(w => { if (!byClip.has(w.c)) byClip.set(w.c, []); byClip.get(w.c).push(w); });
     let lastPaint = 0; const paint = force => { const now = Date.now(); if (t === cur && (force || now - lastPaint > 1500)){ lastPaint = now; refreshChips(); } };
     const save = () => rrMeasPut(T.key, Object.fromEntries(Object.entries(t[T.prop]).filter(([k]) => k !== "vid")));
@@ -8556,7 +8574,9 @@ async function gmRun(t, sigK){
 setInterval(() => {
   if (!cur || cur.manual) return;
   if (gmJob && gmJob.t !== cur){ gmJob.ctl.abort(); gmJob = null; }    /* switched tasks: stop (finished stretches are saved) */
-  if (gmJob || gmBusyOther()) return;
+  { const v = cur.vids, t = cur;                        /* the golden edit's EDL / XML: small files, read right away */
+    if (v && v.gold && !t._gtried && !goldShots(t)) goldLoad(t, true).then(sh => { if (sh && t === cur) refreshChips(); }); }
+  if (gmJob || gmBusyOther() || !gmQuiet()) return;
   const v = cur.vids; if (!v || !v.clips.length || !v.gen) return;
   const sigK = "gen:" + rrVid(v.gen) + "|" + gmWanted(cur, "gen").map(w => w.key).join(",");
   if (gmTried.get(cur) === sigK) return;
