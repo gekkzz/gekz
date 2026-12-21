@@ -38,7 +38,7 @@ const PRICE_IN = 4, PRICE_OUT = 20;           // USD per million tokens for MODE
 const SYSTEM = `You keep a video-editing task's review notes in step with its rubric. The reviewer just edited one rubric criterion (its wording and/or its source-clip timestamps). The row's reason for its verdict and the "Went Well" / "Went Wrong" entries tagged with this criterion were written for the old version, so some of them may now describe it wrongly.
 
 Your job:
-1. reason: the reviewer's reason for the verdict, updated only where it no longer fits the edited criterion (a requirement that changed, a moment that moved, a detail that was added or dropped). Return it unchanged if it still fits.
+1. reason: the reviewer's reason for the verdict, updated only where it no longer fits the edited criterion (a requirement that changed, a moment that moved, a detail that was added or dropped). Return it unchanged if it still fits. If <reason_before> is given, the reviewer has already corrected the reason: return <reason> exactly as it is, and treat what changed between the two as a change the notes must follow (an entry repeating a fact the new reason corrects gets that fact corrected too).
 2. notes: the entries (prose only; the page keeps their tags). Return an entry only if it must change to match the edited criterion: same voice, same length, the same facts about the video, only what the edit makes wrong is changed. An entry that covers other criteria too keeps everything about them. Return "" for an entry only if it was solely about something the edit removed. Leave out entries that don't need changing.
 
 Rules: never invent what the video does or doesn't show; what the entries say about the generated video stays as it is unless the edit makes it contradict the criterion. Never add timestamps (the page handles tags). No markdown.`;
@@ -72,7 +72,7 @@ ${clip(row.crit, 3000)}
 Timestamps: ${clip(row.ts, 1000) || "(none)"}
 </criterion_after>
 
-<reason>${clip(row.reason, 1500)}</reason>
+${before.reason ? `<reason_before>${clip(before.reason, 1500)}</reason_before>\n` : ""}<reason>${clip(row.reason, 1500)}</reason>
 
 <notes>
 ${notes.map(n => `<entry k="${Number.isInteger(n.k) ? n.k : 0}" list="${clip(n.side, 12)}"${n.shared ? ' shared="yes"' : ""}>${clip(n.text, 1500)}</entry>`).join("\n") || "(none)"}
