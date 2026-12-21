@@ -354,6 +354,36 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .sbs .sbsbar .bfsb{height:100%}
 .sbs .sbsbar .sbstip{display:inline-flex;align-items:center}
 .sbs .sbsbar > .bfsgrp,.sbs .sbsbar > .sbstip{align-self:flex-start}
+.sbs.rt{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr);gap:16px}
+.sbs.rt .sbsbar{gap:8px;--bh:33px}
+.sbs.rt .sbsbar .subbtn{padding:6px 12px;font-size:14px}
+.sbs.rt .sbsbar .bfsb{width:28px}.sbs.rt .sbsbar .bfsval{min-width:38px;font-size:12px}
+@media (max-width:1440px){.sbs.rt{grid-template-columns:minmax(0,.86fr) minmax(0,1.3fr) minmax(0,1fr);gap:12px}.sbs.rt .sbsbar{gap:6px}.sbs.rt .sbsbar .subbtn{padding:6px 9px;font-size:13px}}
+@media (max-width:960px){.sbs.rt{grid-template-columns:minmax(0,1fr)}}
+.rtcol{min-width:0}
+.rthead{display:flex;gap:8px;height:46px;box-sizing:border-box;align-items:flex-start}
+.rthead .btn{height:33px;min-height:0;padding:0 14px;font-size:14px;box-sizing:border-box;display:inline-flex;align-items:center}
+.rthead .btn[hidden]{display:none}
+.rtbox{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:auto;padding:12px 14px;box-sizing:border-box;font-size:14px;--chipbg:var(--bg)}
+#rtList{display:flex;flex-direction:column;gap:12px;margin-top:10px}
+#rtList:empty{display:none}
+.rtsum{color:var(--mut);font-size:13.5px}.rtsum b{color:var(--fg);font-size:15px}
+.rtcard{border-left-width:3px}
+.rtcard.fix{border-left-color:#c4574f}.rtcard.chk{border-left-color:#a8862a}.rtcard.done{border-left-color:#2a6b34}
+.rtid{display:inline-flex;align-items:center;gap:8px}
+.rtgo{all:unset;cursor:pointer;display:inline-flex;align-items:center;font-size:12px;font-weight:600;border:1.5px solid #2c6ab8;color:#7fb6f5;border-radius:999px;padding:2px 10px;background:rgba(44,106,184,.12)}
+.rtgo:hover{filter:brightness(1.2)}.rtgo:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.rtgo.ok{border-color:#2a6b34;color:#8fc79a;background:rgba(42,107,52,.12)}
+.rtev{font-size:12.5px;font-weight:600;color:var(--mut)}.rtev.p{color:#7fc48c}.rtev.f{color:#e08a83}
+.rtpill{font-size:12px;font-weight:600;white-space:nowrap;color:var(--mut)}
+.rtpill.fix{color:#e8938c}.rtpill.chk{color:#e3b341}.rtpill.done{color:#8fc79a}
+.rtprob{line-height:1.45}.rtprob b{color:var(--mut);font-weight:600;font-size:12.5px;margin-right:4px}
+.rtwhat{color:var(--mut);line-height:1.45;font-size:13.5px}
+.rtchips{display:flex;flex-wrap:wrap;gap:8px}
+.rtfix{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel)}
+.rtfh{font-size:12.5px;font-weight:600;color:var(--mut)}
+.rtok summary{cursor:pointer;color:#8fc79a;font-size:13.5px}
+.rtoks{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .mtres{border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:0 0 10px;max-height:38vh;overflow:auto;font-size:13.5px}
 .mtres[hidden]{display:none}
 .mthead{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
@@ -636,6 +666,7 @@ td.id{width:64px}
       <button class="tab" role="tab" aria-selected="false" data-tab="sbs" hidden>Double View</button>
       <button class="tab on" role="tab" aria-selected="true" data-tab="rubric" hidden>Rubric (Full View)</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="tri">R2 Review</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="rt">Rubric Test</button>
     </div>
     <div class="tabgrp testing" role="presentation">
       <button class="tab" role="tab" aria-selected="false" data-tab="clips">Clips Scanner</button>
@@ -840,6 +871,15 @@ td.id{width:64px}
     <div class="sbshalf" data-h="1"><div class="sbsbar" id="triBar1" role="tablist" aria-label="Source clips"></div><div class="sbsbody" id="triBody1"><div class="sbsnote" hidden></div></div></div>
     <div class="sbshalf" data-h="2"><div class="sbsbar" id="triBar2" role="tablist" aria-label="Rubric, Went Wrong and Flags"></div><div class="sbsbody" id="triBody2"><div class="sbsnote" hidden></div></div></div>
     <button class="triswap" id="triSwap" type="button" title="Swap these two players" aria-label="Swap the two video columns"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h12l-3-3M17 17H5l3 3"/></svg></button>
+  </div>
+</section>
+
+<section id="p-rt" hidden>
+  <div class="sbs rt">
+    <div class="sbshalf" data-h="0"><div class="sbsbar" id="rtBar0" role="tablist" aria-label="Videos"></div><div class="sbsbody" id="rtBody0"><div class="sbsnote" hidden></div></div></div>
+    <div class="sbshalf" data-h="1"><div class="sbsbar" id="rtBar1" role="tablist" aria-label="Prompt, Rubric, Went Well, Went Wrong and Flags"></div><div class="sbsbody" id="rtBody1"><div class="sbsnote" hidden></div></div></div>
+    <div class="rtcol"><div class="rthead"><button class="btn o-cyan" id="rtRun" type="button" title="Check every row's verdict, description and timestamps against the videos">Scan Rubric</button><button class="btn" id="rtStop" type="button" hidden>Stop</button><button class="btn" id="rtFull" type="button" hidden title="Check every row again from scratch, even the ones that haven't changed">Recheck Everything</button></div>
+      <div class="rtbox" id="rtBox"><div class="tsstat" id="rtStat" aria-live="polite">Checks every row's verdict against the generated video, and its description and timestamps against the source clips and golden edit.</div><div id="rtList"></div></div></div>
   </div>
 </section>
 
@@ -1118,7 +1158,7 @@ function selectTask(t){
     $("add").disabled = !sheet || !!cur.manual;
     $("taskSel").classList.toggle("manual", !!cur.manual);
   }
-  updNav(); draw(); updUndo(); setMegaBtn(); if (typeof mtShow === "function") mtShow(cur);
+  updNav(); draw(); updUndo(); setMegaBtn(); if (typeof mtShow === "function") mtShow(cur); if (curTab === "rt" && rtReady){ rtShow(); rtSay(); }
   if (typeof gmLastUse !== "undefined") gmLastUse = Date.now();       /* background matching waits until you've settled in */
   if (cur && sheetHash && !cur.manual) lastTaskSet(sheetHash, cur.key);
   if (cur && cur.mega === "ready") warmTask(cur);
@@ -1332,7 +1372,7 @@ function viewGold(sec, avoid = -1, end = null){
     flash("This task has no golden edit yet. Load it from MEGA or upload it, then try again."); return;
   }
   note("");
-  if (curTab !== "sbs" && curTab !== "tri") showTab("tri");
+  if (!isView(curTab)) showTab("tri");
   if (curTab === "tri"){ const k = triCol("gold"); if (sbsOwner("gold") !== k) sbsPick(k, "gold"); g.player.seekTo(sec, true, end); return; }
   const o = sbsOwner("gold"), r = sbsOwner("rubric");
   const h = avoid >= 0 ? 1 - avoid : o >= 0 ? o : r >= 0 ? 1 - r : 0;
@@ -1801,19 +1841,22 @@ function syTag(line, oldTs, newTs, only){
   return "[" + parts.join(", ") + "] " + lineProse(line);
 }
 const fcFmt2 = t => { const m = Math.floor(t / 60), x = t - m * 60; return m + ":" + x.toFixed(2).padStart(5, "0"); };
-async function syRun(r){
+/* reasonWas: the reason before it was corrected along with the row (Rubric Test), so the notes follow that too */
+async function syRun(r, reasonWas){
   const t = cur, st = syOf(r), id = (r.id || "").trim().toUpperCase(), before = syBase(r);
   if (st.busy) return;
   saveTexts();
   const lines = [];
   ["good", "bad"].forEach(side => (t.text[side] || "").split("\n").forEach(l => { if (lineIds(l).includes(id)) lines.push({ side, l }); }));
+  const fixedWhy = reasonWas != null && fixNorm(reasonWas) !== fixNorm(r.why);
   st.busy = true; refreshTrim(r);
   let rep = null;
-  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for). Cancel to only update the notes' timestamps:"); if (v) tcPass = v; }
-  if (tcPass){
+  const need = !(fixedWhy && !lines.length);             /* a corrected reason and no entries about this row: nothing to rewrite */
+  if (need && !tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for). Cancel to only update the notes' timestamps:"); if (v) tcPass = v; }
+  if (need && tcPass){
     try {
       const res = await fetch("/api/sync", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass },
-        body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), before, row: { id: r.id, kind: r.kind, crit: r.crit, ts: r.ts, verdict: r.ev === "f" ? "fail" : r.ev === "p" ? "pass" : "", reason: r.why },
+        body: JSON.stringify({ prompt: t.text.prompt || sc(t.n, "prompt"), before: fixedWhy ? { ...before, reason: reasonWas } : before, row: { id: r.id, kind: r.kind, crit: r.crit, ts: r.ts, verdict: r.ev === "f" ? "fail" : r.ev === "p" ? "pass" : "", reason: r.why },
           notes: lines.map((x, k) => ({ k, side: x.side === "good" ? "Went Well" : "Went Wrong", shared: lineIds(x.l).length > 1, text: lineProse(x.l) })) }) });
       if (res.status === 401){ tcPass = ""; throw new Error("wrong password"); }
       if (res.status === 404) throw new Error("api/sync.js isn't on the site yet");
@@ -1824,7 +1867,7 @@ async function syRun(r){
   st.busy = false;
   if (cur !== t || !t.rows.includes(r)) return;
   const snap = { why: r.why, base: before, notes: [] };
-  if (rep && rep.reason && rep.reason.trim() && rep.reason.trim() !== (r.why || "").trim()) r.why = rep.reason.trim();
+  if (!fixedWhy && rep && rep.reason && rep.reason.trim() && rep.reason.trim() !== (r.why || "").trim()) r.why = rep.reason.trim();
   const rw = {}; ((rep && rep.notes) || []).forEach(x => { if (x && Number.isInteger(x.k)) rw[x.k] = String(x.text == null ? "" : x.text); });
   const sides = { good: (t.text.good || "").split("\n"), bad: (t.text.bad || "").split("\n") };
   lines.forEach((x, k) => {
@@ -2075,6 +2118,7 @@ function undo(){
     st.r[st.k] = st.before;
   } else if (st.type === "mark"){
     const was = st.r.ev; st.r.ev = st.before; verdictFlip(st.r, was, st.before);
+  } else if (st.type === "rtfix"){ rtUndo(st.r, st.x);
   } else if (st.type === "kind"){
     const i = cur.rows.indexOf(st.r); if (i >= 0) cur.rows.splice(i, 1);
     st.r.kind = st.before.kind; st.r.id = st.before.id;
@@ -2167,10 +2211,10 @@ document.querySelectorAll("label.btn").forEach(l => l.addEventListener("keydown"
 }));
 
 /* ---------- tabs ---------- */
-const panes = { rubric: $("p-rubric"), prompt: $("p-prompt"), test: $("p-test"), clips: $("p-clips"), files: $("p-files"), src: $("p-src"), gold: $("p-gold"), gen: $("p-gen"), multi: $("p-multi"), verdicts: $("p-verdicts"), sbs: $("p-sbs"), tri: $("p-tri") };
+const panes = { rubric: $("p-rubric"), prompt: $("p-prompt"), test: $("p-test"), clips: $("p-clips"), files: $("p-files"), src: $("p-src"), gold: $("p-gold"), gen: $("p-gen"), multi: $("p-multi"), verdicts: $("p-verdicts"), sbs: $("p-sbs"), tri: $("p-tri"), rt: $("p-rt") };
 let curTab = "rubric";
 const rubricBox = $("rubricBox");
-const slots = { rubric: $("p-rubric"), prompt: $("slotPrompt"), src: $("slotSrc"), gold: $("slotGold"), gen: $("slotGen"), multi: $("rubricPark"), test: $("rubricPark"), clips: $("rubricPark"), files: $("rubricPark"), verdicts: $("rubricPark"), sbs: $("rubricPark"), tri: $("rubricPark") };   /* Multi-Take and Verdicts have no rubric beside them */
+const slots = { rubric: $("p-rubric"), prompt: $("slotPrompt"), src: $("slotSrc"), gold: $("slotGold"), gen: $("slotGen"), multi: $("rubricPark"), test: $("rubricPark"), clips: $("rubricPark"), files: $("rubricPark"), verdicts: $("rubricPark"), sbs: $("rubricPark"), tri: $("rubricPark"), rt: $("rubricPark") };   /* Multi-Take and Verdicts have no rubric beside them */
 /* keep the rubric at the same row when switching tabs (see the live app for the reasoning) */
 const winMode = t => t === "rubric" || window.innerWidth <= 960;
 const rowEls = () => [...document.querySelectorAll("#body tr")];
@@ -2211,7 +2255,7 @@ function showTab(t){
   players.forEach(p => p.pause());
   rubricBox.classList.toggle("compact", t !== "rubric");
   if (t !== "tri" && $("triSwap")) $("triSwap").hidden = true;
-  if (isView(t)){ useView(t); sbsRender(pos); }
+  if (isView(t)){ useView(t); sbsRender(pos); if (t === "rt" && rtReady){ rtShow(); rtSay(); } }
   else {
     placeVids(); if (t === "clips") csRenderClips(true);
     slots[t].appendChild(rubricBox);
@@ -2909,7 +2953,7 @@ function viewSpec(spec, avoid = -1){
   /* on the Multi-Take tab the clips are right there on the left: play it in place */
   if (curTab === "multi"){ V().active = c; renderClips(); c.player.seekTo(p.sec, true, p.end); return; }
   /* Triple View: the middle column */
-  if (curTab !== "sbs" && curTab !== "tri") showTab("tri");
+  if (!isView(curTab)) showTab("tri");
   if (curTab === "tri"){ const k = triCol("src"); V().active = c; if (sbsOwner("src") !== k) sbsPick(k, "src", true); renderClips(); c.player.seekTo(p.sec, true, p.end); return; }
   const r = sbsOwner("rubric"), s0 = sbsOwner("src");
   const h = avoid >= 0 ? 1 - avoid : r >= 0 ? 1 - r : s0 >= 0 ? s0 : 0;
@@ -3567,7 +3611,7 @@ const tsGet = () => { const k = tsKey(); if (cur && cur.manual) return MANUAL.ts
    their own "4 of 84" or "37%" says how far into it. A stage with no count (waiting for Claude) creeps forward with time.
    The bar never goes backwards. */
 const rrProg = (() => {
-  const S = {}, NAME = { tsStat: "Prompt", fcStat: "Check", csStat: "Scan" };
+  const S = {}, NAME = { tsStat: "Prompt", fcStat: "Check", csStat: "Scan", rtStat: "Rubric Test" };
   /* the tab's title shows the running job ("42% · Check"), and "✓ Done" until you come back to the tab */
   const T0 = document.title; let doneMark = "";
   const title = () => { const ids = Object.keys(S).filter(k => S[k].txt || S[k].set != null);
@@ -3653,7 +3697,7 @@ setTimeout(rrStoreShow, 1500);
    at once can run the browser out of memory. The first one started goes first; the next waits (its Stop still works)
    and starts on its own as soon as the first is past its video reading (waiting on Claude doesn't count). */
 const rrHeavy = (() => {
-  const NM = { tsStat: "the Prompt Builder", fcStat: "the EDL/XML Checker", csStat: "the Clips Scanner" };
+  const NM = { tsStat: "the Prompt Builder", fcStat: "the EDL/XML Checker", csStat: "the Clips Scanner", rtStat: "the Rubric Test" };
   let holder = null; const q = [];
   const pump = () => { while (!holder && q.length){ const w = q.shift(); if (w.dead) continue; holder = w; clearInterval(w.iv); w.go(); } };
   return {
@@ -7668,9 +7712,12 @@ $("triSwap").addEventListener("click", triSwap);
 if (window.ResizeObserver){ const ro = new ResizeObserver(() => placeSwap()); ro.observe($("triBody0")); ro.observe($("triBody1")); }
 document.addEventListener("loadedmetadata", e => { if (curTab === "tri" && e.target.closest && e.target.closest("#p-tri")) placeSwap(); }, true);
 window.addEventListener("resize", () => { clearTimeout(placeSwap._t); placeSwap._t = setTimeout(placeSwap, 120); });
-const isView = t => t === "sbs" || t === "tri";
+const isView = t => t === "sbs" || t === "tri" || t === "rt";
 let viewKey = "sbs";
-function useView(k){ viewKey = k; halves = k === "tri" ? triHalves : sbsHalves; }
+/* Rubric Test's video and rubric columns: Double View's two halves with their own saved layout */
+const RT_STORE = "rr-rt-layout"; let rtHalves = [{ sel: "gen", mode: "main", at: 1 }, { sel: "rubric", mode: "main", at: 2 }];
+try { const j = JSON.parse(localStorage.getItem(RT_STORE) || "null"); if (Array.isArray(j) && j.length === 2 && j.every((h, i) => h && SBS_SIDE[i].includes(h.sel))) rtHalves = j.map((h, i) => ({ sel: h.sel, mode: h.sel === "src" && h.mode === "clips" ? "clips" : "main", at: i + 1 })); } catch (_) {}
+function useView(k){ viewKey = k; halves = k === "tri" ? triHalves : k === "rt" ? rtHalves : sbsHalves; }
 const HS = () => halves.map((_, i) => i);
 let sbsFocus = 0, sbsClock = 3;
 const sbsBody = h => $(viewKey + "Body" + h);
@@ -7838,14 +7885,15 @@ function sbsRender(pos){
   placeSwap();
   if (rubricHalf >= 0){ document.querySelectorAll("#body textarea").forEach(fit); applyPos(pos); }
   updBuffering();
+  if (curTab === "rt" && rtReady && cur && !cur.rtScan) rtShow();      /* videos just loaded: the last scan's answers can be looked up */
   /* a video still showing keeps playing (and still stops at the end of its range); any that left the screen pause */
   const vis = sbsPlayers();
   players.forEach(p => { if (p.playing() && !vis.includes(p)) p.pause(); });
   liveUpdate();
 }
-function sbsSave(){ try { if (viewKey === "tri") localStorage.setItem(TRI_STORE, JSON.stringify({ cols: triCols, halves: triHalves })); else localStorage.setItem(SBS_STORE, JSON.stringify(halves)); } catch (_) {} }
+function sbsSave(){ try { if (viewKey === "tri") localStorage.setItem(TRI_STORE, JSON.stringify({ cols: triCols, halves: triHalves })); else localStorage.setItem(viewKey === "rt" ? RT_STORE : SBS_STORE, JSON.stringify(halves)); } catch (_) {} }
 function sbsPick(h, sel, clips){
-  if (viewKey === "sbs") h = sbsSide(sel);   /* each thing has its own side in Double View */
+  if (viewKey !== "tri") h = sbsSide(sel);   /* each thing has its own side in Double View */
   const pos = readPos();
   const was = halves[h].sel, wasOwner = sbsOwner(sel) === h;
   halves[h].sel = sel; if (!(was === sel && wasOwner)) halves[h].at = ++sbsClock;
@@ -7853,7 +7901,7 @@ function sbsPick(h, sel, clips){
   sbsFocus = h;
   sbsSave(); sbsRender(pos);   /* sbsRender pauses only the videos that leave the screen */
 }
-[["sbs", 0], ["sbs", 1], ["tri", 0], ["tri", 1], ["tri", 2]].forEach(([vk, h]) => {
+[["sbs", 0], ["sbs", 1], ["tri", 0], ["tri", 1], ["tri", 2], ["rt", 0], ["rt", 1]].forEach(([vk, h]) => {
   $(vk + "Bar" + h).addEventListener("mousedown", e => { if (e.target.closest("[data-editbad], [data-editgood]")) e.preventDefault(); });   /* keep the text focused so Done can close it */
   $(vk + "Bar" + h).addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
@@ -7930,7 +7978,7 @@ function saveNow(){
   }
   ind.textContent = "Saved " + fmtClock(at); ind.classList.remove("err");
 }
-function scheduleSave(){ if (typeof queueFixes === "function") queueFixes(); if (!saveKey) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, SAVE_DELAY); }
+function scheduleSave(){ if (typeof queueFixes === "function") queueFixes(); if (typeof queueRt === "function") queueRt(); if (!saveKey) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, SAVE_DELAY); }
 function clearSave(){ clearTimeout(saveTimer); saveTimer = null; if (saveKey) lsDel(saveKey); $("saveInd").textContent = "Downloaded"; $("saveInd").classList.remove("err"); }
 function offerRestore(){
   let saved = null; try { saved = JSON.parse(lsGet(saveKey) || "null"); } catch (_) {}
@@ -8022,7 +8070,7 @@ window.addEventListener("resize", queueLiveBars);
 /* ---------- fit the boxes to the screen (every tab but Rubric): each box ends at the bottom of the window and
    scrolls inside itself, so the page doesn't scroll. Only a box made taller by hand (the video edge, a notes
    box's corner) can make the page longer. ---------- */
-var FIT_SEL = ".side, .sbsbody.rub, .sbsbody.flg, .notes.solo";   /* var: may be used by code that runs before this line */
+var FIT_SEL = ".rtbox, .side, .sbsbody.rub, .sbsbody.flg, .notes.solo";   /* var: may be used by code that runs before this line */
 function fitPanes(){
   if (!FIT_SEL) return;
   const narrow = window.innerWidth <= 960, all = [...document.querySelectorAll(FIT_SEL)];
@@ -8092,7 +8140,7 @@ function viewGen(sec, avoid = -1, end = null){
     flash("This task has no generated video yet. Load it from MEGA or upload it, then try again."); return;
   }
   note("");
-  if (curTab !== "sbs" && curTab !== "tri") showTab("tri");
+  if (!isView(curTab)) showTab("tri");
   if (curTab === "tri"){ const k = triCol("gen"); if (sbsOwner("gen") !== k) sbsPick(k, "gen"); g.player.seekTo(sec, true, end); return; }   /* R2 Review: the golden edit / generated video column */
   const o = sbsOwner("gen"), r = sbsOwner("rubric");
   const h = avoid >= 0 ? 1 - avoid : o >= 0 ? o : r >= 0 ? 1 - r : 0;
@@ -8122,9 +8170,9 @@ function viewRow(id, avoid = -1){
   const n = cur.rows.findIndex(r => (r.id || "").trim().toUpperCase() === id.toUpperCase());
   if (n < 0){ flash("This task's rubric has no row " + id + "."); return; }
   note("");
-  if (curTab !== "sbs" && !rubricShown()) showTab("tri");
+  if (!isView(curTab) && !rubricShown()) showTab("tri");
   if (curTab === "tri"){ const k = triCol("rubric"); if (sbsOwner("rubric") !== k && !(sbsOwner("prompt") === k)) sbsPick(k, "rubric"); }   /* R2 Review: the right column */
-  else if (curTab === "sbs"){
+  else if (isView(curTab)){
     const r = sbsOwner("rubric");
     const h = avoid >= 0 ? 1 - avoid : r >= 0 ? r : sbsOwner("bad") >= 0 ? 1 - sbsOwner("bad") : 1;
     if (sbsOwner("rubric") !== h) sbsPick(h, "rubric");
@@ -8582,6 +8630,295 @@ setInterval(() => {
   if (gmTried.get(cur) === sigK) return;
   gmRun(cur, sigK);
 }, 2500);
+/* ---------- Rubric Test: a rough pass over the whole rubric, pointing out what a person should look at ----------
+   Left: the videos; middle: the rubric (both run on Double View's code with their own saved layout); right: the checker.
+   Scan Rubric reads the generated video (two small frames a second, its speech, a sound picture) and, for each row, its
+   source timestamps with a moment either side, where the golden edit uses them, and where the row probably is in the
+   generated video. Claude (api/rubric.js) says whether the verdict, the description and the takes hold up and suggests a
+   fix. Rows that aren't clearly fine get a second, closer look before they're shown. Only the listed stretches of the
+   source clips are read. What was read and each row's answer are kept for 3 days, so a re-scan only does rows that changed.
+   Use this fix swaps in the suggested wording, timestamps, verdict and reason, and brings Went Well / Went Wrong in line
+   through the same code as a verdict flip or an edited criterion; Undo puts all of it back. */
+const RT_V = "rt1", RT_MAX = 4.1e6;                    /* Vercel refuses a request over 4.5 MB */
+var rtBusy = null;                                     /* { t, ctl } while a scan runs */
+const rtStat = (m, err) => rrProg.text("rtStat", m, err);
+const RT_IDLE = "Checks every row's verdict against the generated video, and its description and timestamps against the source clips and golden edit.";
+const rtSig = r => hashText([r.kind, fixNorm(r.crit), fixNorm(r.ts), r.ev || "", fixNorm(r.why)].join("|"));
+const rtSame = (r, v) => r.crit === v.crit && r.ts === v.ts && (r.ev || "") === (v.ev || "") && r.why === v.why;
+const rtVals = r => ({ crit: r.crit, ts: r.ts, ev: r.ev, why: r.why });
+/* frames in one picture, each with its time; cells: [{ t, tag }] */
+async function rtSheet(url, cells, W0, sig, q){
+  const info = await fcInfo(url, sig), asp = info.w && info.h ? info.w / info.h : 9 / 16, W = asp < 1 ? W0 : Math.round(W0 * 1.5), H = Math.round(W / asp);
+  cells = cells.filter(c => c.t >= 0 && (!info.dur || c.t < info.dur - 0.02)); if (!cells.length) throw new Error("the times are past the end of the video");
+  const fr = await fcGrab(url, cells.map(c => c.t), W, H, sig), cols = Math.min(cells.length, Math.floor(1990 / (W + 4))), rows = Math.ceil(cells.length / cols);
+  const cv = document.createElement("canvas"); cv.width = cols * (W + 4) - 4; cv.height = rows * (H + 22) - 4;
+  const g = cv.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height); g.font = "13px sans-serif";
+  fr.forEach((f, i) => { const x = (i % cols) * (W + 4), y = Math.floor(i / cols) * (H + 22); g.drawImage(f, x, y + 18); g.fillStyle = cells[i].tag ? "#f0a35e" : "#fff"; g.fillText(fmtC(cells[i].t) + (cells[i].tag ? " " + cells[i].tag : ""), x + 3, y + 13); });
+  return cv.toDataURL("image/jpeg", q || 0.74).split(",")[1];
+}
+/* moments across a range, plus one just before and one just after it */
+function rtCells(a, b, k){
+  const out = []; if (a >= 0.35) out.push({ t: +Math.max(0, a - 0.7).toFixed(2), tag: "before" });
+  for (let i = 0; i < k; i++) out.push({ t: +(a + (b - a) * (k === 1 ? 0.5 : 0.03 + 0.94 * i / (k - 1))).toFixed(2) });
+  out.push({ t: +(b + 0.7).toFixed(2), tag: "after" }); return out;
+}
+const rtCount = d => d < 1.2 ? 4 : d <= 5 ? 6 : d <= 10 ? 8 : 10;
+/* speech with times in the video; null when there's nothing to read */
+function rtWords(raw, from, dur){
+  (raw.chunks || []).forEach((x, q, all) => { if (x.end == null) x.end = q + 1 < all.length && all[q + 1].start != null ? all[q + 1].start : dur; if (!(x.start >= -0.2 && x.start <= dur + 0.2)) x.start = x.end = null; });
+  if (!(raw.chunks || []).every(x => x.start != null)) return [{ start: +from.toFixed(2), end: +(from + dur).toFixed(2), text: (raw.text || "").trim() + " (word times not available)" }];
+  return ((tsPhrases(raw) || {}).chunks || []).map(x => ({ start: +(from + x.start).toFixed(2), end: +(from + Math.max(x.start, x.end)).toFixed(2), text: x.text }));
+}
+const rtSpecs = r => (r.ts || "").split(";").map(x => x.trim()).filter(Boolean).map(s => { const p = parseTs(s); if (!p) return null;
+  const a = p.end != null ? p.sec : Math.max(0, p.sec - 1), b = p.end != null ? Math.max(p.end, p.sec + 0.1) : p.sec + 1; return { s, name: p.name, a, b }; }).filter(Boolean);
+const rtClip = (t, name) => t.vids.clips.find(x => normName(stem(x.name)) === normName(name));
+/* where the golden edit uses a row's timestamps, in words, and the stretch to show */
+function rtGold(t, r){
+  if (r.kind === "E") return { txt: "", at: [] };
+  const shots = goldShots(t); if (!shots) return { txt: "", at: [] };
+  const at = goldTimes(r, shots); if (!at.length) return { txt: "none of these timestamps were found in the golden edit's shot list (its EDL/XML can be incomplete, so this alone isn't a problem)", at: [] };
+  const sp = rtSpecs(r).map(p => { const nm = normName(p.name), e = shots.find(e => e.names.some(x => normName(stem(x)) === nm) && e.s0 < p.b - 0.05 && e.s1 > p.a + 0.05); if (!e) return "";
+    const v = (e.s1 - e.s0) / Math.max(1e-6, e.r1 - e.r0); return p.name + " " + fmtC(Math.max(p.a, e.s0)) + "-" + fmtC(Math.min(p.b, e.s1)) + (Math.abs(v - 1) > 0.06 ? " at about " + v.toFixed(2) + "x speed" : ""); }).filter(Boolean);
+  return { txt: "at " + at.map(([a, b]) => fmtC(a) + "-" + fmtC(b)).join(", ") + (sp.length ? " (it uses " + sp.join("; ") + ")" : ""), at };
+}
+/* Claude's suggestion, tidied and checked: { crit, ts, ev, why } holding only what changes, or null */
+function rtFix(t, r, x){
+  if (x.status === "ok") return null;
+  const f = {}, clean = s => String(s || "").trim().replace(/\s+/g, " ");
+  let ts = r.ts;
+  if (clean(x.fix_ts)){ const list = clean(x.fix_ts).split(";").map(s => s.trim()).filter(Boolean);
+    /* every timestamp must be readable, name one of the task's clips and lie inside it */
+    const ok = list.length && list.every(s => { const p = parseTs(s), c = p && rtClip(t, p.name); if (!c || (p.end != null && p.end <= p.sec)) return false;
+      const d = c.player && c.player.duration ? c.player.duration() : 0; return !(d > 0 && (p.end != null ? p.end : p.sec) > d + 0.5); });
+    if (ok && !tsSetSame(list.join("; "), r.ts)) ts = list.join("; "); else if (!ok) x.badTs = true; }
+  let crit = clean(x.fix_crit) || r.crit;
+  /* the criterion ends with its timestamps in brackets when it did before, always the ones in the Timestamps field */
+  const TAIL = /\s*\(([^()]*\d:[0-5]\d[^()]*)\)\s*([.]?)\s*$/, had = TAIL.exec(r.crit || "");
+  if (ts !== r.ts || fixNorm(crit) !== fixNorm(r.crit)){
+    const body = crit.replace(TAIL, "").replace(/[.\s]+$/, "");
+    crit = had && ts.trim() ? body + " (" + ts.split(";").map(s => s.trim()).filter(Boolean).join(/;/.test(had[1]) ? "; " : " or ") + ")" + (had[2] || "") : body + (/[.]\s*$/.test(r.crit || "") ? "." : ""); }
+  if (ts !== r.ts) f.ts = ts;
+  if (fixNorm(crit) !== fixNorm(r.crit)) f.crit = crit;
+  const ev = x.fix_verdict === "pass" ? "p" : x.fix_verdict === "fail" ? "f" : ""; if (ev && ev !== r.ev) f.ev = ev;
+  const why = clean(x.fix_reason); if (why && why !== fixNorm(r.why)) f.why = why;
+  if (f.ev && !f.why) f.why = clean((x.problems || []).filter(p => p.about === "verdict").map(p => p.note).join(" ")) || r.why;
+  return Object.keys(f).length ? f : null;
+}
+async function rtScan(full){
+  const t = cur; if (!t || rtBusy) return;
+  saveTexts();
+  const gv = t.vids.gen, rows = t.rows.filter(r => fixNorm(r.crit));
+  if (!rows.length){ rtStat("This task has no rubric rows to check.", true); return; }
+  if (!gv || !t.vids.clips.length){ rtStat("Load this task's videos first (Load videos from MEGA, or the Upload buttons): the scan needs the generated video and the source clips.", true); return; }
+  if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for):"); if (!v) return; tcPass = v; }
+  const ctl = new AbortController(), sig = ctl.signal, job = rtBusy = { t, ctl }, mine = () => cur === t;
+  const say = m => { if (mine()) rtStat(m); }, prog = v => rrProg.set("rtStat", v);
+  const prompt = t.text.prompt || sc(t.n, "prompt") || "", S = { res: new Map(), cost: 0, asked: 0, saved: 0, at: Date.now(), err: "" };
+  if (t.rtScan) t.rtScan.res.forEach((x, r) => { if (x.applied) S.res.set(r, x); });
+  const hints = new Map(rows.map(r => [r, genTimes(r)]));   /* read now: it works on the task on screen, and you may switch while this runs */
+  let heavy = null, pool = null, fatal = null, told = false;
+  const hold = async m => { while (gmPlaying()){ if (!told){ say("Paused while a video plays\u2026 it carries on when you pause it."); told = true; } await new Promise(r => setTimeout(r, 400)); tsCheck(sig); } if (told){ told = false; say(m); } };
+  rtShow();
+  try {
+    if (t.vids.gold && !goldShots(t)){ say("Reading the golden edit's EDL and XML\u2026"); await goldLoad(t, true); }
+    const ansKey = r => "rtans:" + hashText([RT_V, rrVid(gv), rrVid(t.vids.gold), rtSig(r), prompt].join("|"));
+    const put = (r, x) => S.res.set(r, { ...x, fix: rtFix(t, r, x), sig: rtSig(r), vals: rtVals(r) });
+    const todo = [];
+    for (const r of rows){ const got = full ? null : await rrMeasGet(ansKey(r)); if (got && got.status){ put(r, got); S.saved++; } else { S.res.delete(r); todo.push(r); } }
+    if (!todo.length){ t.rtScan = S; S.same = true; return; }
+    heavy = await rrHeavy.acquire("rtStat", say, sig); pool = fcPoolHold();
+    rrProg.start("rtStat", [[/./, 1]]); prog(0.01);
+    const N = todo.length, label = r => (r.id || "row " + (t.rows.indexOf(r) + 1));
+    /* one video's speech and sound picture, kept for next time */
+    const heard = async (v, nm, pic) => { const k = "rtsnd:" + rrVid(v) + (pic ? ":p" : ""), got = await rrMeasGet(k); if (got) return got;
+      let o; try { say("Listening to the " + nm + "\u2026"); await hold("Listening to the " + nm + "\u2026"); const d = (await fcInfo(v.url, sig)).dur, au = await mtAudio(v, 0, d, sig);
+        if (!au) return { words: [], note: "no sound" };
+        const raw = await tsAsr(au.pcm, sig, () => {}, true), L = au.pcm.length / 16000, words = rtWords(raw, au.from, L); let snd = null;
+        if (pic) try { snd = await tsSound(au.pcm, (raw.chunks || []).filter(c => c.start != null)); } catch (_) {}
+        o = { words, spectro: snd && snd.spectro, stats: snd && snd.stats }; }
+      catch (e) { if (e.name === "AbortError") throw e; return { words: [], note: "the sound couldn't be read: " + (e.message || e) }; }
+      rrMeasPut(k, o); return o; };
+    /* the generated video, all the way through */
+    say("Reading the generated video\u2026"); await hold("Reading the generated video\u2026");
+    const gi = await fcInfo(gv.url, sig), step = Math.max(0.5, gi.dur / 120), ok = "rtgen:" + rrVid(gv); let sheets = await rrMeasGet(ok);
+    if (!sheets){ sheets = []; const all = []; for (let x = step / 2; x < gi.dur - 0.03; x += step) all.push({ t: +x.toFixed(2) });
+      const per = gi.w < gi.h ? 60 : 49; for (let i = 0; i < all.length; i += per){ await hold("Reading the generated video\u2026"); sheets.push(await rtSheet(gv.url, all.slice(i, i + per), 168, sig, 0.68)); prog(0.01 + 0.09 * Math.min(1, (i + per) / all.length)); }
+      rrMeasPut(ok, sheets); }
+    const gs = await heard(gv, "generated video", true); prog(0.14);
+    const os = t.vids.gold ? await heard(t.vids.gold, "golden edit", false) : { words: [], note: "no golden edit loaded" }; prog(0.18);
+    const st = gs.stats, gen = { sheets, words: gs.words, wordsNote: gs.note || "", spectro: gs.spectro || null,
+      facts: gi.dur.toFixed(2) + " s long, " + gi.w + "x" + gi.h + " (" + (gi.w < gi.h ? "vertical" : gi.w > gi.h ? "horizontal" : "square") + ")" + (st && st.speechDb != null && st.gapDb != null ? "; sound level while someone speaks " + Math.round(st.speechDb) + " dB, between speech " + Math.round(st.gapDb) + " dB" : "") };
+    const gold = { words: os.words, wordsNote: os.note || "" }, base = JSON.stringify({ prompt, gen, gold }).length;
+    /* one source stretch: frames now, speech after (the next stretch's frames are read while this one is transcribed) */
+    const mats = new Map();
+    const read = (p, r) => { const key = normName(p.name) + p.a.toFixed(2) + "-" + p.b.toFixed(2); if (mats.has(key)) return mats.get(key);
+      const c = rtClip(t, p.name), go = (async () => {
+        if (!c) return { note: p.name + " isn't loaded for this task" };
+        const mk = "rtmat:" + hashText(rrVid(c) + "|" + p.a.toFixed(2) + "-" + p.b.toFixed(2)), got = await rrMeasGet(mk); if (got) return got;
+        await hold("Reading " + p.s + "\u2026"); let sheet = null, au = null, bad = "";
+        try { sheet = await rtSheet(c.url, rtCells(p.a, p.b, rtCount(p.b - p.a)), 132, sig); } catch (e) { if (e.name === "AbortError") throw e; bad = "no frames: " + (e.message || e); }
+        try { au = await mtAudio(c, Math.max(0, p.a - 1), p.b + 1, sig); } catch (e) { if (e.name === "AbortError") throw e; if (!/no sound track/.test(e.message || "")) bad += (bad ? "; " : "") + "no sound: " + (e.message || e); }
+        return { sheet, au, note: bad, mk }; })();
+      go.catch(() => {}); mats.set(key, go); return go; };
+    const hear = async m => { if (!m.au) return m; const au = m.au; m.au = null;
+      try { m.words = rtWords(await tsAsr(au.pcm, sig, () => {}, true), au.from, au.pcm.length / 16000); } catch (e) { if (e.name === "AbortError") throw e; m.note = (m.note ? m.note + "; " : "") + "no transcript: " + (e.message || e); }
+      if (m.sheet && !m.note) rrMeasPut(m.mk, { sheet: m.sheet, words: m.words }); return m; };
+    const genHint = r => { const g = hints.get(r) || []; return { at: g.slice(0, 2), txt: g.length ? g.map(([a, b]) => fmtC(a) + "-" + fmtC(b)).join(", ") + (g.matched ? " (found by matching frames to the source clip; it can be only part of the moment)" : " (from the reviewer's notes)") : "" }; };
+    const body = (r, k, extra) => ({ k, id: r.id, kind: r.kind, crit: r.crit, ts: r.ts, verdict: r.ev === "p" ? "Pass" : r.ev === "f" ? "Fail" : "", why: r.why, ...extra });
+    const ask = async (batch, pass) => {
+      const res = await fetch("/api/rubric", { method: "POST", headers: { "content-type": "application/json", "x-check-password": tcPass }, signal: sig, body: JSON.stringify({ prompt, gen, gold, pass, rows: batch.map(x => x.b) }) });
+      if (res.status === 401){ tcPass = ""; throw new Error("Wrong password. Click Scan Rubric to try again."); }
+      if (res.status === 404) throw new Error("api/rubric.js isn't on the site yet. Upload it with the other files, then redeploy.");
+      if (res.status === 413) throw new Error("The request was too large for the site.");
+      const d = await res.json().catch(() => ({})); if (d.meta) S.cost += d.meta.cost_usd || 0; if (!res.ok || !d.report) throw new Error(d.error || "HTTP " + res.status);
+      return d.report.results || []; };
+    /* the first request goes out alone, so the generated video is cached for the ones after it (up to 3 at a time) */
+    const flight = [], first = new Map(); let lead = null, answered = 0;
+    const send = (batch, pass, done) => { const f = { done: false }, gate = lead; const go = async () => {
+        if (gate) await gate.catch(() => {}); while (flight.filter(x => x !== f && x.on && !x.done).length >= 3) await new Promise(r => setTimeout(r, 150));
+        tsCheck(sig); f.on = true; const out = await ask(batch, pass); batch.forEach(x => done(x.r, out.find(y => y.k === x.b.k))); };
+      f.p = go().catch(e => { if (pass === 2){ if (e.name !== "AbortError") S.err = "The closer look didn't finish for some rows (" + (e.message || e) + ")."; batch.forEach(x => done(x.r, null)); } else fatal = fatal || e; }).finally(() => { f.done = true; });
+      if (!lead) lead = f.p; flight.push(f); return f.p; };
+    const batcher = (pass, done) => { let pend = [], size = 0; const flush = () => { if (pend.length) send(pend, pass, done); pend = []; size = 0; };
+      return { add(r, b){ const n = JSON.stringify(b).length; if (pend.length && (base + size + n > RT_MAX || pend.length >= 6)) flush(); pend.push({ r, b }); size += n; }, flush }; };
+    const all = todo.map(r => ({ r, sp: rtSpecs(r).slice(0, 8), k: t.rows.indexOf(r) })), queue = all.flatMap(x => x.sp.map(p => [p, x.r]));
+    const settle = (r, x) => { put(r, x); const { status, correct_verdict, problems, gen_from, gen_to, fix_crit, fix_ts, fix_verdict, fix_reason, looks } = x; rrMeasPut(ansKey(r), { status, correct_verdict, problems, gen_from, gen_to, fix_crit, fix_ts, fix_verdict, fix_reason, looks }); };
+    const B1 = batcher(1, (r, x) => { answered++; prog(0.18 + 0.5 * (doneRows / N) + 0.14 * (answered / N)); if (!x) return; first.set(r, x); if (x.status === "ok") settle(r, { ...x, looks: 1 }); else put(r, { ...x, looks: 1, pending: true }); t.rtScan = S; if (mine()) rtShow(); });
+    let doneRows = 0, qi = 0; t.rtScan = S; S.partial = true;
+    for (const x of all){ tsCheck(sig); if (fatal) throw fatal;
+      const ev = [];
+      for (const p of x.sp){ qi++; say("Reading row " + (doneRows + 1) + " of " + N + " (" + label(x.r) + ")\u2026"); const m0 = await read(p, x.r); if (queue[qi]) read(...queue[qi]);
+        const m = await hear(m0); ev.push({ label: "Source " + p.s, sheet: m.sheet || null, words: m.words || null, note: m.note || "" }); tsCheck(sig); }
+      const g = rtGold(t, x.r), h = genHint(x.r); x.ev = ev; x.g = g; x.h = h;
+      try { if (g.at.length && t.vids.gold){ const [a, b] = g.at[0]; ev.push({ label: "Golden edit " + fmtC(a) + "-" + fmtC(b), sheet: await rtSheet(t.vids.gold.url, rtCells(a, Math.max(b, a + 0.2), b - a < 1.2 ? 3 : 5), 132, sig) }); } } catch (e) { if (e.name === "AbortError") throw e; }
+      try { for (const [a, b] of h.at) ev.push({ label: "Generated video " + fmtC(a) + "-" + fmtC(b), sheet: await rtSheet(gv.url, rtCells(a, Math.max(b, a + 0.2), rtCount(b - a)), 132, sig) }); } catch (e) { if (e.name === "AbortError") throw e; }
+      doneRows++; prog(0.18 + 0.5 * (doneRows / N) + 0.14 * (answered / N));
+      B1.add(x.r, body(x.r, x.k, { gold: g.txt, gen: h.txt, ev })); }
+    B1.flush(); say("Claude is checking the rubric\u2026"); await Promise.all(flight.map(f => f.p)); if (fatal) throw fatal; tsCheck(sig);
+    /* a closer look at everything that wasn't clearly fine, before it's flagged */
+    const again = all.filter(x => first.has(x.r) && first.get(x.r).status !== "ok"); let n2 = 0, a2 = 0;
+    const B2 = batcher(2, (r, x) => { a2++; prog(0.82 + 0.08 * (n2 / again.length) + 0.09 * (a2 / again.length)); const f = first.get(r); if (x) settle(r, { ...x, looks: 2 }); else put(r, { ...f, looks: 1 }); if (mine()) rtShow(); });
+    for (const x of again){ tsCheck(sig); const f = first.get(x.r), ev = []; say("Taking a closer look at " + label(x.r) + " (" + (n2 + 1) + " of " + again.length + ")\u2026"); await hold("Taking a closer look at " + label(x.r) + "\u2026");
+      const spans = f.gen_from >= 0 && f.gen_to > f.gen_from && f.gen_to - f.gen_from < 15 ? [[f.gen_from, Math.min(gi.dur, f.gen_to)]] : x.h.at.slice(0, 1);
+      try { for (const [a, b] of spans) ev.push({ label: "Generated video, closer, " + fmtC(a) + "-" + fmtC(b), sheet: await rtSheet(gv.url, rtCells(a, Math.max(b, a + 0.3), 12), 230, sig, 0.76) }); } catch (e) { if (e.name === "AbortError") throw e; }
+      for (const [i, p] of x.sp.entries()){ const c = rtClip(t, p.name), was = x.ev[i] || {}; let sheet = was.sheet; if (c && i < 4) try { sheet = await rtSheet(c.url, rtCells(p.a, p.b, 12), 190, sig, 0.74); } catch (e) { if (e.name === "AbortError") throw e; } ev.push({ ...was, label: "Source " + p.s + (i < 4 ? ", closer" : ""), sheet }); }
+      x.ev.filter(e => /^Golden/.test(e.label)).forEach(e => ev.push(e));
+      const { k, ...ans } = f; n2++; B2.add(x.r, body(x.r, x.k, { gold: x.g.txt, gen: x.h.txt, ev, first: ans })); }
+    heavy(); heavy = null; B2.flush(); if (again.length) say("Claude is taking a closer look at " + again.length + (again.length === 1 ? " row\u2026" : " rows\u2026"));
+    await Promise.all(flight.map(f => f.p)); tsCheck(sig); S.asked = N; S.partial = false;
+  } catch (e) {
+    S.stopped = e.name === "AbortError"; if (!S.stopped) S.err = e.message || String(e);
+    S.res.forEach(x => { x.pending = false; }); if (S.res.size) t.rtScan = S; }
+  finally { if (pool) pool(); if (heavy) heavy(); rrProg.end("rtStat"); if (rtBusy === job) rtBusy = null; if (mine()){ rtSay(); rtShow(); } }
+}
+/* the line above the results */
+function rtSay(){
+  const S = cur && cur.rtScan; if (rtBusy && rtBusy.t === cur) return;
+  if (!S){ rtStat(RT_IDLE); return; }
+  if (S.err){ rtStat("The scan stopped: " + S.err, true); return; }
+  if (S.stopped){ rtStat("Stopped. The rows below were checked; Scan Rubric picks up the rest."); return; }
+  if (S.restored){ rtStat("Showing your last scan's answers for the rows that haven't changed since. Scan Again checks the rest."); return; }
+  rtStat("Done." + (S.same ? " Nothing changed since these rows were last checked, so the saved answers are shown." : (S.saved ? " " + S.asked + " checked, " + S.saved + " unchanged since last time." : "") + (S.cost ? " Cost about $" + S.cost.toFixed(2) + "." : "")));
+}
+const RT_ABOUT = { verdict: "Verdict", wording: "Wording", timestamps: "Timestamps", take: "Take" }, rtEv = v => v === "p" ? "Pass" : v === "f" ? "Fail" : "Not graded";
+function rtDiff(name, a, b){ const [x, y] = fixWordDiff(a || "", b); return '<div class="fxi"><span class="fl">' + name + '</span>' + (a ? '<div class="fxold">' + x + '</div>' : "") + '<div class="fxnew">' + y + '</div></div>'; }
+function rtCard(r, x){
+  const u = fixUid(r), a = x.applied, stale = !a && !rtSame(r, x.vals), open = !a && !x.gone && !stale, fx = x.fix;
+  const pill = a ? ["done", "Fix applied"] : x.gone ? ["done", "Kept as is"] : x.pending ? ["wait", "Taking a closer look\u2026"] : stale ? ["wait", "Changed since the scan"] : x.status === "fix" ? ["fix", "Needs a fix"] : ["chk", "Check by eye"];
+  const chips = (x.gen_to > x.gen_from && x.gen_from >= 0 ? '<button class="chip gch" type="button" data-rt="gen" data-a="' + x.gen_from + '" data-b="' + x.gen_to + '" title="Show this in the generated video">' + rng(x.gen_from, x.gen_to) + '</button>' : "")
+    + rtSpecs(r).map(p => '<button class="chip" type="button" data-rt="src" data-s="' + escA(p.s) + '" title="Show this moment in Source Clips">' + esc(p.s) + '</button>').join("");
+  let h = '<div class="fcard rtcard ' + pill[0] + '" data-u="' + u + '"><div class="fsrc"><span class="rtid"><button class="ftag fxtag rtgo" type="button" data-rt="row" title="Show this row">' + esc(r.id || "Row " + (cur.rows.indexOf(r) + 1)) + '</button><span class="rtev ' + (r.ev || "") + '">' + rtEv(r.ev) + '</span></span><span class="rtpill ' + pill[0] + '">' + pill[1] + '</span></div>';
+  if (a){ h += '<div class="rtwhat">' + esc(a.msg) + '</div>'; if (rtSame(r, a.post)) h += '<div class="fbtns"><button class="fbtn quiet" type="button" data-rt="undo">Undo</button></div>'; return h + '</div>'; }
+  if (x.gone) return h + '<div class="fbtns"><button class="fbtn quiet" type="button" data-rt="back">Show again</button></div></div>';
+  h += (x.problems || []).map(p => '<div class="rtprob"><b>' + (RT_ABOUT[p.about] || "Note") + '</b> ' + esc(p.note) + '</div>').join("") + (chips ? '<div class="chips rtchips">' + chips + '</div>' : "");
+  if (stale) return h + '<div class="rtwhat">This row was edited after it was checked. Scan Rubric checks it again.</div></div>';
+  if (x.pending) return h + '</div>';
+  if (fx) h += '<div class="rtfix"><div class="rtfh">Suggested fix</div>' + (fx.ev ? '<div class="fxi"><span class="fl">Verdict</span><div><span class="rtev ' + (r.ev || "") + '">' + rtEv(r.ev) + '</span> \u2192 <span class="rtev ' + fx.ev + '">' + rtEv(fx.ev) + '</span></div></div>' : "")
+    + (fx.crit != null ? rtDiff("Criterion", r.crit, fx.crit) : "") + (fx.ts != null ? rtDiff("Timestamps", r.ts, fx.ts) : "") + (fx.why != null ? rtDiff("Reason", fx.ev ? "" : r.why, fx.why) : "") + '</div>';
+  return h + '<div class="fbtns"><button class="fbtn quiet" type="button" data-rt="keep"' + (x.applying ? " disabled" : "") + ' title="Nothing wrong here: put this card away">Keep as is</button>'
+    + (fx ? '<button class="fbtn" type="button" data-rt="use"' + (x.applying ? " disabled" : "") + '>' + (x.applying ? "Updating\u2026" : "Use this fix") + '</button>' : "") + '</div></div>';
+}
+function rtShow(){
+  const box = $("rtList"); if (!box) return; const busy = !!(rtBusy && rtBusy.t === cur), S = cur && cur.rtScan;
+  $("rtRun").disabled = !!rtBusy; $("rtRun").textContent = S && S.res.size ? "Scan Again" : "Scan Rubric"; $("rtStop").hidden = !busy; $("rtFull").hidden = busy || !(S && S.same);
+  if (!S || !S.res.size){ box.innerHTML = ""; if (cur && !S && !busy) rtRestore(cur); return; }
+  const list = cur.rows.filter(r => S.res.has(r)).map(r => [r, S.res.get(r)]), shown = list.filter(([, x]) => x.status !== "ok" || x.applied), ok = list.filter(([, x]) => x.status === "ok" && !x.applied);
+  const rank = ([r, x]) => x.applied || x.gone ? 3 : x.pending ? 2 : x.status === "fix" ? 0 : 1, live = shown.filter(p => rank(p) < 2), fixes = live.filter(p => rank(p) === 0).length;
+  const wasOpen = !!(box.querySelector(".rtok") && box.querySelector(".rtok").open), st = $("rtBox").scrollTop;
+  box.innerHTML = '<div class="rtsum">' + (live.length ? '<b>' + live.length + (live.length === 1 ? " row" : " rows") + ' to look at</b>' + (fixes ? " \u00b7 " + fixes + (fixes === 1 ? " needs a fix" : " need a fix") : "") + (live.length - fixes ? " \u00b7 " + (live.length - fixes) + " to check by eye" : "") : '<b>' + (busy ? "Nothing to look at so far" : "Nothing left to look at") + '</b>') + '</div>'
+    + shown.map((p, i) => [rank(p), i, p]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , [r, x]]) => rtCard(r, x)).join("")
+    + (ok.length ? '<details class="rtok"' + (wasOpen ? " open" : "") + '><summary>' + ok.length + (ok.length === 1 ? " row looks" : " rows look") + ' right</summary><div class="rtoks">' + ok.map(([r, x]) => '<button class="ftag rtgo ok" type="button" data-rt="row" data-u="' + fixUid(r) + '" title="' + (rtSame(r, x.vals) ? "Show this row" : "Edited since it was checked") + '">' + esc(r.id || "Row " + (cur.rows.indexOf(r) + 1)) + (rtSame(r, x.vals) ? "" : " *") + '</button>').join("") + '</div></details>' : "");
+  $("rtBox").scrollTop = st;
+}
+/* after a reload: this task's saved answers, if its rows still match what was checked */
+async function rtRestore(t){
+  if (t._rtTried || !t.vids.gen) return; t._rtTried = true;
+  const prompt = t.text.prompt || sc(t.n, "prompt") || "", S = { res: new Map(), cost: 0, asked: 0, saved: 0, restored: true };
+  for (const r of t.rows){ if (!fixNorm(r.crit)) continue; const x = await rrMeasGet("rtans:" + hashText([RT_V, rrVid(t.vids.gen), rrVid(t.vids.gold), rtSig(r), prompt].join("|"))); if (x && x.status) S.res.set(r, { ...x, fix: rtFix(t, r, x), sig: rtSig(r), vals: rtVals(r) }); }
+  if (!S.res.size || t.rtScan || rtBusy) return; t.rtScan = S; if (t === cur){ rtShow(); rtSay(); }
+}
+/* the suggested fix swapped in, with the notes brought along */
+async function rtApply(r){
+  const t = cur, S = t && t.rtScan, x = S && S.res.get(r), fx = x && x.fix; if (!fx || x.applying || x.applied) return;
+  const ns = nsOf(r), sy = syOf(r); if (ns.busy || sy.busy || (trimState.get(r) || {}).busy){ flash("This row's notes are still being updated. Try again in a moment."); return; }
+  saveTexts();
+  const before = { ...rtVals(r), good: t.text.good || "", bad: t.text.bad || "", base: sy.base, stash: ns.stash, pending: ns.pending }, was = { crit: r.crit, ts: r.ts };
+  x.applying = true; rtShow();
+  if (fx.crit != null) r.crit = fx.crit; if (fx.ts != null) r.ts = fx.ts;
+  const why = fx.why != null ? fx.why : r.why;
+  if (!sy.base) sy.base = was;                           /* what the notes were written for: the row just before this */
+  try {
+    if (fx.ev){
+      const old = r.ev; r.ev = fx.ev;
+      if (ns.stash && ns.stash.fromEv === fx.ev){ verdictFlip(r, old, fx.ev); r.why = why; draw(); if (fx.crit != null || fx.ts != null) await syRun(r, before.why); }
+      else { ns.pending = { before: old, after: fx.ev, reasonAt: before.why || "" }; r.why = why; draw(); await applyFlip(r); }
+    } else { r.why = why; draw(); await syRun(r, before.why); }
+  } catch (e) { console.error(e); flash("The row was updated, but its notes weren't (" + (e.message || e) + ")."); }
+  x.applying = false; sy.base = { crit: r.crit, ts: r.ts }; sy.done = null; { const ts = trimState.get(r); if (ts) ts.done = null; }
+  if (cur === t) saveTexts();
+  const parts = [fx.ev && "verdict", fx.crit != null && "criterion", fx.ts != null && "timestamps", fx.why != null && "reason", (t.text.good || "") !== before.good && "Went Well", (t.text.bad || "") !== before.bad && "Went Wrong"].filter(Boolean);
+  x.applied = { before, post: { ...rtVals(r), good: t.text.good || "", bad: t.text.bad || "" }, msg: "Updated the " + parts.join(", ").replace(/, ([^,]*)$/, " and $1") + "." };
+  t.undo.push({ type: "rtfix", r, x }); if (t.undo.length > UNDO_MAX) t.undo.shift();
+  dirty = true; scheduleSave();
+  if (cur === t){ draw(); updUndo(); refreshChips(); rtShow(); }
+}
+/* a notes box as it was before a fix; lines edited or added since stay */
+function rtNotesBack(now, was, post){
+  if (now === post) return was; const L = now.split("\n"), W = was.split("\n");
+  fixLineDiff(W, post.split("\n")).reverse().forEach(h => { let at = -1; h.add.forEach(l => { const i = L.indexOf(l); if (i >= 0){ if (at < 0 || i < at) at = i; L.splice(i, 1); } });
+    if (h.add.length && at < 0) return;                 /* rewritten by hand since: left alone */
+    if (at < 0){ const p = W.indexOf(h.del[0]) - 1; at = p >= 0 ? L.indexOf(W[p]) + 1 : 0; } L.splice(at, 0, ...h.del); });
+  return L.join("\n");
+}
+function rtUndo(r, x){
+  const a = x && x.applied; if (!a || !cur) return; saveTexts();
+  Object.assign(r, { crit: a.before.crit, ts: a.before.ts, ev: a.before.ev, why: a.before.why });
+  cur.text.good = rtNotesBack(cur.text.good || "", a.before.good, a.post.good); cur.text.bad = rtNotesBack(cur.text.bad || "", a.before.bad, a.post.bad);
+  const ns = nsOf(r), sy = syOf(r); ns.stash = a.before.stash; ns.pending = a.before.pending; sy.base = a.before.base; sy.done = null; x.applied = null;
+  cur.undo = cur.undo.filter(s => !(s.type === "rtfix" && s.x === x));
+  dirty = true; draw(); noteViewsSet(cur); scheduleSave(); refreshChips(); updUndo(); rtShow();
+  flash((r.id || "The row") + " is back as it was, with its notes.");
+}
+var rtTimer = 0;
+function queueRt(){ if (curTab !== "rt" || !rtReady) return; clearTimeout(rtTimer); rtTimer = setTimeout(rtShow, 350); }
+$("rtRun").addEventListener("click", () => rtScan(false));
+$("rtFull").addEventListener("click", () => rtScan(true));
+$("rtStop").addEventListener("click", () => { if (rtBusy) rtBusy.ctl.abort(); });
+$("rtList").addEventListener("click", e => {
+  const b = e.target.closest("[data-rt]"); if (!b || !cur) return; const S = cur.rtScan, u = +(b.dataset.u || (b.closest("[data-u]") || { dataset: {} }).dataset.u), r = cur.rows.find(y => fixUid(y) === u), x = S && r && S.res.get(r), k = b.dataset.rt;
+  if (k === "gen"){ viewGen(+b.dataset.a, -1, +b.dataset.b); return; } if (k === "src"){ viewSpec(b.dataset.s, -1); return; }
+  if (!r) return;
+  if (k === "row") rtRow(r); else if (k === "use") rtApply(r); else if (k === "undo") rtUndo(r, x); else if (k === "keep"){ x.gone = true; rtShow(); } else if (k === "back"){ x.gone = false; rtShow(); }
+});
+/* the row in the middle column (by the row itself: IDs can be missing or doubled) */
+function rtRow(r){
+  if (sbsOwner("rubric") < 0 && sbsOwner("prompt") < 0) sbsPick(1, "rubric");
+  const tr = rowEls()[cur.rows.indexOf(r)]; if (!tr) return;
+  if (winMode(curTab)) glideTo(null, window.scrollY + tr.getBoundingClientRect().top - 12); else { const box = slots[curTab]; glideTo(box, box.scrollTop + tr.getBoundingClientRect().top - topLine(curTab)); }
+  tr.classList.remove("jumped"); void tr.offsetWidth; tr.classList.add("jumped"); setTimeout(() => tr.classList.remove("jumped"), 1600);
+}
+var rtReady = true;                                   /* the app can open straight on this tab, before this code has run */
+if (curTab === "rt"){ rtShow(); rtSay(); }
 /* word counts beside the prompt boxes' text-size buttons (Prompt and Prompt Builder); the boxes are also filled by code, so they are checked twice a second */
 (() => { const pairs = [["notesPrompt", "pWords"], ["testPrompt", "tsPWords"]], last = {};
   const tick = () => pairs.forEach(([ta, out]) => { const a = $(ta), o = $(out); if (!a || !o) return; const v = a.value; if (last[ta] === v) return; last[ta] = v;
