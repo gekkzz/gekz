@@ -13,15 +13,25 @@ export const config = { maxDuration: 60 };
 
 /* Claude can be briefly overloaded: a busy reply (429, 5xx, 529) or a dropped connection is tried again twice, after a short pause */
 async function claudeFetch(url, opts){
-  const waits = [2000, 6000];
-  for (let i = 0; ; i++){
-    try { const r = await fetch(url, opts); if (![429, 500, 502, 503, 504, 529].includes(r.status) || i >= waits.length) return r; }
+  const waits = [2000, 6000], t0 = Date.now(); let misses = 0;
+  for (let i = 0; ; ){
+    let r = null; const t1 = Date.now();
+    try { r = await fetch(url, opts); }
     catch (e) { if (i >= waits.length) throw e; }
-    await new Promise(ok => setTimeout(ok, waits[i]));
+    if (r && r.ok){
+      /* Opus 5.6 can miss the JSON layout it was given (stop_reason "schema_enforcement_failed"): ask again, up to twice,
+         while another try as long as this one still fits in the function's time limit */
+      const d = await r.clone().json().catch(() => null), now = Date.now();
+      if (!d || d.stop_reason !== "schema_enforcement_failed" || misses >= 2 || (now - t0) + (now - t1) * 1.2 > MAX_MS) return r;
+      misses++; continue;
+    }
+    if (r && (![429, 500, 502, 503, 504, 529].includes(r.status) || i >= waits.length)) return r;
+    await new Promise(ok => setTimeout(ok, waits[i++]));
   }
 }
+const MAX_MS = 55000;                             // maxDuration above, less a few seconds to answer the page
 
-const MODEL = "claude-opus-5-5";
+const MODEL = "claude-opus-5-6";
 const EFFORT = "low";
 const PRICE_IN = 4, PRICE_OUT = 20;           // USD per million tokens for MODEL (update if prices change)
 
@@ -92,6 +102,7 @@ Write the new ${list} entry and the rewrites.`;
   const usage = (data && data.usage) || {}, inT = usage.input_tokens || 0, outT = usage.output_tokens || 0;
   const meta = { model: MODEL, input_tokens: inT, output_tokens: outT, cost_usd: (inT * PRICE_IN + outT * PRICE_OUT) / 1e6, seconds: (Date.now() - started) / 1000 };
   if (data.stop_reason === "refusal") return res.status(502).json({ error: "The model declined to write this note.", meta });
+  if (data.stop_reason === "schema_enforcement_failed") return res.status(502).json({ error: "Claude's reply didn't come back in the layout the app needs, even after asking again. Try once more.", meta });
   if (data.stop_reason === "max_tokens") return res.status(502).json({ error: "The reply was cut off. Try again.", meta });
   const report = safeJSON((data.content || []).filter(x => x.type === "text").map(x => x.text).join(""));
   if (!report || typeof report.entry !== "string") return res.status(502).json({ error: "The model's reply could not be read.", meta });
