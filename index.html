@@ -383,6 +383,7 @@ tr.flashrow{outline:2px solid #7cc4ff;outline-offset:-2px}
 .rtfix{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel)}
 .rtfh{font-size:12.5px;font-weight:600;color:var(--mut)}
 .rtok summary{cursor:pointer;color:#8fc79a;font-size:13.5px}
+.rtalt>summary{color:var(--mut)}.rtalt>.rtfix{margin-top:8px}.rtalt .fsrc{justify-content:space-between}.rtalt .fxold::before{content:"In use: ";color:var(--mut)}.rtalt .fxnew::before{content:"Other copy: "}.rtalt .fxold del{text-decoration:none;color:inherit;background:rgba(255,255,255,.08)}
 .rtoks{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .mtres{border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:0 0 10px;max-height:38vh;overflow:auto;font-size:13.5px}
 .mtres[hidden]{display:none}
@@ -1020,10 +1021,10 @@ function parseTask(rowIndex){
 function serItem(r){ return r.raw && !r.id ? r.crit : r.id + ". [W:" + r.w + (r.ts.trim() ? ", T:" + r.ts.trim() : "") + "] " + r.crit; }
 function serVerd(r){ const v = r.ev === "p" ? "Pass" : r.ev === "f" ? "Fail" : ""; return r.id + "." + (v ? " " + v : "") + (r.why ? " - " + r.why : ""); }
 function serTask(t){
-  const g = k => t.rows.filter(r => r.kind === k);
+  const g = k => t.rows.filter(r => r.kind === k), spare = (rows, l) => !rows.some(r => r.id && l.trim().startsWith(r.id + "."));
   return { pos: g("I").map(serItem).join("\n"), neg: g("E").map(serItem).join("\n"),
-           pfp: g("I").filter(r => r.id).map(serVerd).concat(t.extra.I).join("\n"),
-           pfn: g("E").filter(r => r.id).map(serVerd).concat(t.extra.E).join("\n") };
+           pfp: g("I").filter(r => r.id).map(serVerd).concat(t.extra.I.filter(l => spare(g("I"), l))).join("\n"),
+           pfn: g("E").filter(r => r.id).map(serVerd).concat(t.extra.E.filter(l => spare(g("E"), l))).join("\n") };
 }
 function scoreOf(t){
   let pass = 0, tot = 0, graded = 0;
@@ -2118,6 +2119,7 @@ function undo(){
     st.r[st.k] = st.before;
   } else if (st.type === "mark"){
     const was = st.r.ev; st.r.ev = st.before; verdictFlip(st.r, was, st.before);
+  } else if (st.type === "rubdup"){ rubBack(cur, st.snap); if (curTab === "rt") rtShow();
   } else if (st.type === "rtfix"){ rtUndo(st.r, st.x);
   } else if (st.type === "kind"){
     const i = cur.rows.indexOf(st.r); if (i >= 0) cur.rows.splice(i, 1);
@@ -8704,6 +8706,103 @@ function rtFix(t, r, x){
   if (f.ev && !f.why) f.why = clean((x.problems || []).filter(p => p.about === "verdict").map(p => p.note).join(" ")) || r.why;
   return Object.keys(f).length ? f : null;
 }
+/* ---------- a rubric that is in the sheet more than once ----------
+   Some rubric cells hold a second or third copy of the whole list, pasted onto the end of the first: ...the last row."I2.
+   [W:7, ...] and so on. The rows then show up twice, one row carries the next copy's first row inside its text, and every
+   extra copy counts in the score. rubDup() works out one row per ID; rubTidy() applies it as one undoable step.
+   Which copy stays: the one that gives the score in the sheet, when that singles one out; else the first. A row you have
+   edited always keeps your version. Verdicts follow the same rule, except where you changed them. */
+const GLUE_I = /"[ \t]*(?=[IE]\d+\.\s*\[W:)/g, GLUE_V = /"[ \t]*(?=[IE]\d+\.\s*(?:Pass|Fail)\b)/gi;
+const rubCopies = (items, key) => { const g = []; let seen = null; items.forEach(x => { if (!seen || seen.has(x.id)){ g.push([]); seen = new Set(); } seen.add(x.id); g[g.length - 1].push(x); }); return g; };
+function rubDup(t){
+  if (!t || t.manual || t.n == null || t.n < 0) return null;
+  const K = {}, edited = r => !!r && !!r.o && (r.crit !== r.o.crit || r.ts !== r.o.ts || r.w !== r.o.w); let glued = false;
+  for (const k of ["I", "E"]){
+    const items = [];
+    t.rows.filter(r => r.kind === k).forEach(r => {
+      if (r.id && r.o && r.o.id !== r.id) return;                      /* a row you added or renumbered is never an extra copy */
+      const parts = String(r.crit || "").split(GLUE_I); if (parts.length > 1) glued = true;
+      if (r.id) items.push({ id: r.id, w: r.w, ts: r.ts, crit: parts[0], r, own: edited(r) });
+      parts.slice(r.id ? 1 : 0).forEach((p, i) => { const m = ITEM.exec(p.trim()); if (m && m[1][0] === k) items.push({ id: m[1], w: m[2], ts: m[3] || "", crit: m[4], r: !r.id && i === (parts[0].trim() ? 0 : 1) ? r : null, own: false }); });
+    });
+    const cp = rubCopies(items); cp.forEach((g, i) => g.forEach(x => { x.copy = i; }));
+    const vt = sc(t.n, k === "I" ? "pfp" : "pfn").replace(GLUE_V, "\n").split("\n").map(l => VERD.exec(l.trim())).filter(Boolean).map(m => ({ id: m[1], ev: m[2].toLowerCase() === "pass" ? "p" : "f", why: m[3] }));
+    K[k] = { items, cp, v: rubCopies(vt), rep: new Set(items.filter(x => x.copy > 0 && cp.slice(0, x.copy).some(g => g.some(y => y.id === x.id))).map(x => x.id)) };
+  }
+  if (!K.I.rep.size && !K.E.rep.size) return null;
+  if (!glued && K.I.rep.size < 3 && K.E.rep.size < 3) return null;     /* one stray repeated number is a typo, not a pasted copy */
+  /* which copies give the score in the sheet */
+  const want = parseFloat(sc(t.n, "score")), hit = [];
+  const pick = (g, i) => { const m = new Map(); [...g].reverse().forEach((c, j) => { if (g.length - 1 - j !== i) c.forEach(x => m.set(x.id, x)); }); if (!g[i]) return m; const keep = new Set([...g[i].map(x => x.id), ...g[0].slice(0, 1).map(x => x.id)]); g[i].forEach(x => m.set(x.id, x)); [...m.keys()].forEach(id => { if (!keep.has(id)) m.delete(id); }); return m; };
+  const idx = g => g.length ? g.map((_, i) => i) : [0];
+  const part = k => idx(K[k].cp).flatMap(c => idx(K[k].v).map(v => { const R = pick(K[k].cp, c), V = pick(K[k].v, v); let p = 0, n = 0; R.forEach((x, id) => { const w = parseFloat(x.r && x.r.o ? x.r.o.w : x.w) || 0; n += w; if ((V.get(id) || {}).ev === "p") p += w; }); return { c, v, p, n }; }));
+  if (want >= 0) part("I").forEach(a => part("E").forEach(b => { const n = a.n + b.n; if (n && Math.abs(100 * (a.p + b.p) / n - want) < 0.011) hit.push({ I: a, E: b }); }));
+  const out = [], diff = [], alone = []; let copies = 1, byScore = false;
+  for (const k of ["I", "E"]){
+    const { cp, v, items } = K[k]; copies = Math.max(copies, cp.length);
+    const cs = new Set(hit.map(h => h[k].c)), vs = new Set(hit.map(h => h[k].v)), c = cs.size ? Math.min(...cs) : 0;
+    if (cp.length > 1 && cs.size === 1) byScore = true;
+    const last = v.length - 1, vi = !vs.size || vs.has(last) ? last : Math.max(...vs), V = v.length ? pick(v, vi) : new Map();
+    const ids = [...new Set(items.map(x => x.id))];
+    ids.forEach(id => {
+      const all = items.filter(x => x.id === id), use = all.find(x => x.own) || all.find(x => x.copy === c) || all[0], host = (all.find(x => x.r) || {}).r || null;
+      const sig = x => fixNorm(x.crit) + "|" + fixNorm(x.ts) + "|" + fixNorm(x.w), others = []; all.forEach(x => { if (sig(x) !== sig(use) && !others.some(y => sig(y) === sig(x))) others.push({ w: x.w, ts: x.ts, crit: x.crit }); });
+      if (c > 0 && cp.length > 1 && use.copy !== c && !use.own) alone.push(id);
+      const vv = V.get(id) || null, graded = all.map(x => x.r).find(r => r && r.ev);
+      out.push({ id, k, use, host, others, drop: all.map(x => x.r).filter(r => r && r !== host), vv, graded });
+      if (others.length) diff.push(id);
+    });
+  }
+  return { out, diff, alone, copies, byScore, repeats: K.I.rep.size + K.E.rep.size };
+}
+const rubSnap = t => ({ rows: t.rows.slice(), vals: new Map(t.rows.map(r => [r, { ...r, o: { ...r.o } }])), base: new Map(t.rows.map(r => [r, syOf(r).base])), dup: t.rubDone });
+function rubBack(t, sn){ t.rows = sn.rows.slice(); sn.vals.forEach((v, r) => { Object.keys(r).forEach(k => { if (!(k in v)) delete r[k]; }); Object.assign(r, v, { o: { ...v.o } }); syOf(r).base = sn.base.get(r); }); t.rubDone = sn.dup; }
+/* one row per ID; the whole thing is one Undo step */
+function rubTidy(t){
+  const d = rubDup(t); if (!d) return false;
+  saveTexts(); const step = { type: "rubdup", snap: rubSnap(t), r: t.rows[0] }, gone = new Set(), alt = new Map();
+  d.out.forEach(x => {
+    let r = x.host;
+    if (!r){ r = { id: x.id, kind: x.k, w: "", ts: "", crit: "", ev: "", why: "", o: { id: x.id, kind: x.k, w: "", ts: "", crit: "", ev: "", why: "" } }; let at = -1; t.rows.forEach((y, i) => { if (y.kind === x.k) at = i; }); t.rows.splice(at + 1, 0, r); }
+    if (!r.id){ r.id = x.id; r.raw = false; r.o = { ...r.o, id: x.id }; }
+    r.w = x.use.w; r.ts = x.use.ts; r.crit = x.use.crit;
+    if (!x.use.own) r.o = { ...r.o, w: r.w, ts: r.ts, crit: r.crit };   /* the notes are taken as written for this wording */
+    const mine = r.ev !== (r.o.ev || "") || (r.why || "") !== (r.o.why || "");
+    if (!mine && x.vv){ r.ev = x.vv.ev; r.why = x.vv.why; r.o = { ...r.o, ev: r.ev, why: r.why }; }
+    else if (!r.ev && x.graded){ r.ev = x.graded.ev; r.why = r.why || x.graded.why; }
+    r.why = String(r.why || "").split(GLUE_V)[0];
+    if (!x.use.own) syOf(r).base = { crit: r.crit, ts: r.ts };
+    x.drop.forEach(y => gone.add(y)); if (x.others.length) alt.set(r, x.others);
+  });
+  t.rows = t.rows.filter(r => !gone.has(r));
+  t.rubDone = { copies: d.copies, byScore: d.byScore, alone: d.alone, alt, step };
+  t.undo.push(step); if (t.undo.length > UNDO_MAX) t.undo.shift();
+  dirty = true; scheduleSave(); if (t === cur){ draw(); updUndo(); refreshChips(); tcStaleCheck(); }
+  return true;
+}
+/* swap a row to the wording from the other copy (and back) */
+function rubSwap(r, i){
+  const t = cur, D = t.rubDone, a = D && D.alt.get(r), o = a && a[i]; if (!o) return;
+  pushUndo({ type: "rubdup", snap: { ...rubSnap(t), dup: { ...D, alt: new Map(D.alt) } }, r });
+  const next = a.slice(); next[i] = { w: r.w, ts: r.ts, crit: r.crit }; t.rubDone = { ...D, alt: new Map(D.alt).set(r, next) };
+  r.w = o.w; r.ts = o.ts; r.crit = o.crit; r.o = { ...r.o, w: r.w, ts: r.ts, crit: r.crit }; syOf(r).base = { crit: r.crit, ts: r.ts };
+  dirty = true; scheduleSave(); draw(); refreshChips(); tcStaleCheck(); rtShow();
+}
+const rubTimes = n => n === 2 ? "twice" : n === 3 ? "three times" : n + " times";
+function rubCard(){
+  const d = rubDup(cur);
+  if (d) return '<div class="fcard rtcard chk"><div class="fsrc"><b>This rubric is in the sheet ' + rubTimes(d.copies) + '</b></div><div class="rtwhat">Another copy was pasted onto the end of the list, so ' + d.repeats + (d.repeats === 1 ? " row repeats" : " rows repeat")
+    + ' and the extra copies count in the score. Scanning keeps one row per ID first; you can undo it.</div><div class="fbtns"><button class="fbtn" type="button" data-rt="tidy"' + (rtBusy ? " disabled" : "") + '>Remove extra copies</button></div></div>';
+  const D = cur.rubDone; if (!D || D.gone) return "";
+  const alt = [...D.alt].filter(([r]) => cur.rows.includes(r)), top = cur.undo[cur.undo.length - 1];
+  return '<div class="fcard rtcard done"><div class="fsrc"><b>Extra rubric copies removed</b></div><div class="rtwhat">The sheet had this rubric ' + rubTimes(D.copies) + '. Each ID now has one row' + (D.byScore ? ", from the copy that matches the sheet's score" : "") + '.'
+    + (D.alone.length ? ' <b>' + D.alone.map(esc).join(", ") + '</b> only came with a copy that was removed, so check ' + (D.alone.length === 1 ? "it belongs" : "they belong") + ' to this task.' : "")
+    + '</div>' + (alt.length ? '<details class="rtok rtalt"' + ($("rtList").querySelector(".rtalt[open]") ? " open" : "") + '><summary>' + alt.length + (alt.length === 1 ? " row was" : " rows were") + ' worded differently in the other copy</summary>'
+      + alt.map(([r, os]) => os.map((o, i) => '<div class="rtfix" data-u="' + fixUid(r) + '"><div class="fsrc"><button class="ftag fxtag rtgo" type="button" data-rt="row" title="Show this row">' + esc(r.id) + '</button><button class="fbtn quiet" type="button" data-rt="swap" data-i="' + i + '"' + (rtBusy ? " disabled" : "") + '>Use the other wording</button></div>'
+        + rubDiff(r, o) + '</div>').join("")).join("") + '</details>' : "")
+    + '<div class="fbtns">' + (top && top === D.step ? '<button class="fbtn quiet" type="button" data-rt="untidy"' + (rtBusy ? " disabled" : "") + '>Undo</button>' : "") + '<button class="fbtn quiet" type="button" data-rt="tidyok">Got it</button></div></div>';
+}
+function rubDiff(r, o){ const [x, y] = fixWordDiff(r.crit, o.crit); return '<div class="fxi"><div class="fxold">' + x + '</div><div class="fxnew">' + y + '</div>' + (fixNorm(r.w) !== fixNorm(o.w) ? '<div class="rtwhat">Weight ' + esc(r.w) + ' in use, ' + esc(o.w) + ' in the other copy</div>' : "") + '</div>'; }
 async function rtScan(full){
   const t = cur; if (!t || rtBusy) return;
   saveTexts();
@@ -8711,6 +8810,7 @@ async function rtScan(full){
   if (!rows.length){ rtStat("This task has no rubric rows to check.", true); return; }
   if (!gv || !t.vids.clips.length){ rtStat("Load this task's videos first (Load videos from MEGA, or the Upload buttons): the scan needs the generated video and the source clips.", true); return; }
   if (!tcPass){ const v = window.prompt("Password for the Claude features (the same one the checker asks for):"); if (!v) return; tcPass = v; }
+  if (rubTidy(t)) rows.splice(0, rows.length, ...t.rows.filter(r => fixNorm(r.crit)));   /* one row per ID, so one card per criterion */
   const ctl = new AbortController(), sig = ctl.signal, job = rtBusy = { t, ctl }, mine = () => cur === t;
   const say = m => { if (mine()) rtStat(m); }, prog = v => rrProg.set("rtStat", v);
   const prompt = t.text.prompt || sc(t.n, "prompt") || "", S = { res: new Map(), cost: 0, asked: 0, saved: 0, at: Date.now(), err: "" };
@@ -8841,11 +8941,12 @@ function rtCard(r, x){
 function rtShow(){
   const box = $("rtList"); if (!box) return; const busy = !!(rtBusy && rtBusy.t === cur), S = cur && cur.rtScan;
   $("rtRun").disabled = !!rtBusy; $("rtRun").textContent = S && S.res.size ? "Scan Again" : "Scan Rubric"; $("rtStop").hidden = !busy; $("rtFull").hidden = busy || !(S && S.same);
-  if (!S || !S.res.size){ box.innerHTML = ""; if (cur && !S && !busy) rtRestore(cur); return; }
+  const dupC = cur ? rubCard() : "", dupW = !!cur && !cur.rubDone && !!dupC;
+  if (!S || !S.res.size || dupW){ box.innerHTML = dupC; if (cur && !S && !busy && !dupW) rtRestore(cur); return; }
   const list = cur.rows.filter(r => S.res.has(r)).map(r => [r, S.res.get(r)]), shown = list.filter(([, x]) => x.status !== "ok" || x.applied), ok = list.filter(([, x]) => x.status === "ok" && !x.applied);
   const rank = ([r, x]) => x.applied || x.gone ? 3 : x.pending ? 2 : x.status === "fix" ? 0 : 1, live = shown.filter(p => rank(p) < 2), fixes = live.filter(p => rank(p) === 0).length;
   const wasOpen = !!(box.querySelector(".rtok") && box.querySelector(".rtok").open), st = $("rtBox").scrollTop;
-  box.innerHTML = '<div class="rtsum">' + (live.length ? '<b>' + live.length + (live.length === 1 ? " row" : " rows") + ' to look at</b>' + (fixes ? " \u00b7 " + fixes + (fixes === 1 ? " needs a fix" : " need a fix") : "") + (live.length - fixes ? " \u00b7 " + (live.length - fixes) + " to check by eye" : "") : '<b>' + (busy ? "Nothing to look at so far" : "Nothing left to look at") + '</b>') + '</div>'
+  box.innerHTML = dupC + '<div class="rtsum">' + (live.length ? '<b>' + live.length + (live.length === 1 ? " row" : " rows") + ' to look at</b>' + (fixes ? " \u00b7 " + fixes + (fixes === 1 ? " needs a fix" : " need a fix") : "") + (live.length - fixes ? " \u00b7 " + (live.length - fixes) + " to check by eye" : "") : '<b>' + (busy ? "Nothing to look at so far" : "Nothing left to look at") + '</b>') + '</div>'
     + shown.map((p, i) => [rank(p), i, p]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , [r, x]]) => rtCard(r, x)).join("")
     + (ok.length ? '<details class="rtok"' + (wasOpen ? " open" : "") + '><summary>' + ok.length + (ok.length === 1 ? " row looks" : " rows look") + ' right</summary><div class="rtoks">' + ok.map(([r, x]) => '<button class="ftag rtgo ok" type="button" data-rt="row" data-u="' + fixUid(r) + '" title="' + (rtSame(r, x.vals) ? "Show this row" : "Edited since it was checked") + '">' + esc(r.id || "Row " + (cur.rows.indexOf(r) + 1)) + (rtSame(r, x.vals) ? "" : " *") + '</button>').join("") + '</div></details>' : "");
   $("rtBox").scrollTop = st;
@@ -8907,7 +9008,9 @@ $("rtStop").addEventListener("click", () => { if (rtBusy) rtBusy.ctl.abort(); })
 $("rtList").addEventListener("click", e => {
   const b = e.target.closest("[data-rt]"); if (!b || !cur) return; const S = cur.rtScan, u = +(b.dataset.u || (b.closest("[data-u]") || { dataset: {} }).dataset.u), r = cur.rows.find(y => fixUid(y) === u), x = S && r && S.res.get(r), k = b.dataset.rt;
   if (k === "gen"){ viewGen(+b.dataset.a, -1, +b.dataset.b); return; } if (k === "src"){ viewSpec(b.dataset.s, -1); return; }
+  if (k === "tidy"){ if (!rtBusy) rubTidy(cur); rtShow(); return; } if (k === "untidy"){ undo(); rtShow(); return; } if (k === "tidyok"){ cur.rubDone.gone = true; rtShow(); return; }
   if (!r) return;
+  if (k === "swap"){ rubSwap(r, +b.dataset.i); return; }
   if (k === "row") rtRow(r); else if (k === "use") rtApply(r); else if (k === "undo") rtUndo(r, x); else if (k === "keep"){ x.gone = true; rtShow(); } else if (k === "back"){ x.gone = false; rtShow(); }
 });
 /* the row in the middle column (by the row itself: IDs can be missing or doubled) */
